@@ -223,16 +223,3 @@ jobs:
 
           cp AppProject/App/Info.plist Payload/OfflineApp.app/Info.plist
           cp -r AppProject/App/web Payload/OfflineApp.app/web
-
-Usa el código con precaución.
-codesign --force --sign - --timestamp=none Payload/OfflineApp.app
-zip -r OfflineApp.ipa Payload
-- name: Subir IPA generado
-uses: actions/upload-artifact@v4
-with:
-name: OfflineApp-IPA
-path: OfflineApp.ipa
-
-<FollowUp>
-Si al probar el `.ipa` ves que algún botón o barra superior/inferior sigue tocando los bordes por usar `position: fixed` o `absolute` en tu HTML, dime **cómo se llaman esas clases o IDs** y los incluyo en el bloque CSS.
-</FollowUp>
