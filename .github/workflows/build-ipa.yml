@@ -80,6 +80,8 @@ jobs:
 
                   let cfg = WKWebViewConfiguration()
                   cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+                  cfg.allowsInlineMediaPlayback = true
+                  cfg.mediaTypesRequiringUserActionForPlayback = []
 
                   // ===== VIP HOOKS =====
                   let hookJS = """
@@ -160,9 +162,10 @@ jobs:
                       WKUserScript(source: hookJS, injectionTime: .atDocumentStart, forMainFrameOnly: false)
                   )
 
-                  // ===== ESTILOS + GHOST BALL =====
+                  // ===== ESTILOS + SAFE AREA + GHOST BALL =====
                   let endJS = """
                   (function() {
+                      // Viewport correct + safe-area
                       var m = document.querySelector('meta[name="viewport"]') || document.createElement('meta');
                       m.name = 'viewport';
                       m.content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
@@ -171,43 +174,52 @@ jobs:
                       var s = document.getElementById('ios-fix') || document.createElement('style');
                       s.id = 'ios-fix';
 
+                      // Common rules for both offline & external
+                      var common = `
+                          html, body {
+                              width: 100% !important;
+                              height: 100% !important;
+                              margin: 0 !important;
+                              padding: 0 !important;
+                              overflow: hidden !important;
+                              position: fixed !important;
+                              inset: 0 !important;
+                              background-size: cover !important;
+                              background-position: center center !important;
+                              background-repeat: no-repeat !important;
+                              -webkit-touch-callout: none;
+                              -webkit-user-select: none;
+                              user-select: none;
+                          }
+                          /* Content stays inside safe area, background stays full-bleed */
+                          body {
+                              padding-top: env(safe-area-inset-top) !important;
+                              padding-bottom: env(safe-area-inset-bottom) !important;
+                              padding-left: env(safe-area-inset-left) !important;
+                              padding-right: env(safe-area-inset-right) !important;
+                              box-sizing: border-box !important;
+                          }
+                      `;
+
                       if (location.protocol === 'file:') {
                           // OFFLINE
-                          s.textContent = `
-                              html, body {
-                                  width: 100% !important;
-                                  height: 100% !important;
-                                  margin: 0 !important;
-                                  padding: 0 !important;
-                                  overflow: hidden !important;
-                                  position: fixed !important;
-                                  inset: 0 !important;
-                                  background-size: cover !important;
-                                  background-position: center !important;
+                          s.textContent = common + `
+                              html {
+                                  background-color: #000 !important;
                               }
                           `;
                       } else {
-                          // ENLACE EXTERNO
-                          s.textContent = `
+                          // EXTERNAL LINK
+                          s.textContent = common + `
                               html {
-                                  width: 100% !important;
-                                  height: 100% !important;
-                                  margin: 0 !important;
-                                  padding: 0 !important;
-                                  background-color: #000;
-                                  background-size: cover !important;
-                                  background-position: center center !important;
-                                  background-repeat: no-repeat !important;
+                                  background-color: #000 !important;
                               }
                               body {
-                                  margin: 0 !important;
-                                  padding: 0 !important;
                                   background: transparent !important;
-                                  min-height: 100% !important;
                               }
                           `;
 
-                          // Copiar fondo del body al html (para que se estire completo)
+                          // Copy background from body → html so it stretches full
                           setTimeout(function() {
                               try {
                                   var cs = getComputedStyle(document.body);
@@ -215,17 +227,18 @@ jobs:
                                       document.documentElement.style.backgroundImage = cs.backgroundImage;
                                       document.documentElement.style.backgroundSize = 'cover';
                                       document.documentElement.style.backgroundPosition = 'center center';
+                                      document.documentElement.style.backgroundRepeat = 'no-repeat';
                                   }
                                   if (cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') {
                                       document.documentElement.style.backgroundColor = cs.backgroundColor;
                                   }
                                   document.body.style.background = 'transparent';
                               } catch(e) {}
-                          }, 600);
+                          }, 400);
                       }
                       if (!s.parentNode) document.head.appendChild(s);
 
-                      // ===== GHOST BALL + LONG AIM (solo control points) =====
+                      // ===== GHOST BALL + LONG AIM =====
                       window.__vipAim = {
                           active: false,
                           canvas: null,
@@ -238,7 +251,7 @@ jobs:
                           bounceX: 0,
                           bounceY: 0,
                           hasBounce: false,
-                          dragging: null, // 'ghost' | 'tip' | 'bounce'
+                          dragging: null,
                           visible: false
                       };
 
@@ -246,7 +259,8 @@ jobs:
                           if (window.__vipAim.canvas) return;
                           var c = document.createElement('canvas');
                           c.id = 'vip-aim-overlay';
-                          c.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;z-index:99999;touch-action:none;';
+                          // CRITICAL: pointer-events:none so the game underneath stays interactive
+                          c.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;z-index:99999;pointer-events:none;touch-action:none;';
                           document.body.appendChild(c);
                           window.__vipAim.canvas = c;
                           window.__vipAim.ctx = c.getContext('2d');
@@ -272,17 +286,17 @@ jobs:
 
                           ctx.clearRect(0, 0, w, h);
 
-                          // Línea principal (LISA)
+                          // Main line (solid)
                           ctx.beginPath();
                           ctx.moveTo(a.ghostX, a.ghostY);
                           ctx.lineTo(a.tipX, a.tipY);
                           ctx.strokeStyle = 'rgba(255,255,255,0.85)';
                           ctx.lineWidth = 2.8;
                           ctx.lineCap = 'round';
-                          ctx.setLineDash([]);          // ← línea lisa
+                          ctx.setLineDash([]);
                           ctx.stroke();
 
-                          // Línea de rebote (si existe)
+                          // Bounce line
                           if (a.hasBounce) {
                               ctx.beginPath();
                               ctx.moveTo(a.tipX, a.tipY);
@@ -292,7 +306,6 @@ jobs:
                               ctx.setLineDash([]);
                               ctx.stroke();
 
-                              // Control del rebote
                               ctx.beginPath();
                               ctx.arc(a.bounceX, a.bounceY, 9, 0, Math.PI * 2);
                               ctx.fillStyle = 'rgba(255,200,50,0.9)';
@@ -302,7 +315,7 @@ jobs:
                               ctx.stroke();
                           }
 
-                          // Punta del aim (control principal)
+                          // Tip control
                           ctx.beginPath();
                           ctx.arc(a.tipX, a.tipY, 10, 0, Math.PI * 2);
                           ctx.fillStyle = 'rgba(255, 230, 60, 0.95)';
@@ -311,7 +324,7 @@ jobs:
                           ctx.lineWidth = 2;
                           ctx.stroke();
 
-                          // Bola fantasma
+                          // Ghost ball
                           ctx.beginPath();
                           ctx.arc(a.ghostX, a.ghostY, a.ghostR, 0, Math.PI * 2);
                           ctx.fillStyle = 'rgba(255,255,255,0.32)';
@@ -320,7 +333,7 @@ jobs:
                           ctx.lineWidth = 2.4;
                           ctx.stroke();
 
-                          // Centro
+                          // Center dot
                           ctx.beginPath();
                           ctx.arc(a.ghostX, a.ghostY, 2.8, 0, Math.PI * 2);
                           ctx.fillStyle = '#fff';
@@ -331,6 +344,7 @@ jobs:
                           return Math.sqrt((x1-x2)*(x1-x2) + (y1-y2)*(y1-y2));
                       }
 
+                      // Listeners on document – only block when actually interacting with controls
                       document.addEventListener('pointerdown', function(e) {
                           if (!window.__vip.longAim) return;
                           createAimOverlay();
@@ -338,7 +352,6 @@ jobs:
                           var a = window.__vipAim;
 
                           if (!a.visible) {
-                              // Primera activación
                               a.ghostX = x;
                               a.ghostY = y;
                               a.ghostR = 16;
@@ -349,24 +362,26 @@ jobs:
                               a.dragging = 'tip';
                               drawGhost();
                               e.preventDefault();
+                              e.stopPropagation();
                               return;
                           }
 
-                          // SOLO se puede arrastrar si tocas un punto de control
-                          if (dist(x, y, a.tipX, a.tipY) < 26) {
+                          if (dist(x, y, a.tipX, a.tipY) < 28) {
                               a.dragging = 'tip';
                               e.preventDefault();
-                          } else if (dist(x, y, a.ghostX, a.ghostY) < a.ghostR + 14) {
+                              e.stopPropagation();
+                          } else if (dist(x, y, a.ghostX, a.ghostY) < a.ghostR + 16) {
                               a.dragging = 'ghost';
                               e.preventDefault();
-                          } else if (a.hasBounce && dist(x, y, a.bounceX, a.bounceY) < 22) {
+                              e.stopPropagation();
+                          } else if (a.hasBounce && dist(x, y, a.bounceX, a.bounceY) < 24) {
                               a.dragging = 'bounce';
                               e.preventDefault();
+                              e.stopPropagation();
                           } else {
-                              // Clic fuera → no hace nada (no mueve el aim)
-                              a.dragging = null;
+                              a.dragging = null; // let the game receive the touch
                           }
-                      }, {passive: false});
+                      }, {passive: false, capture: true});
 
                       document.addEventListener('pointermove', function(e) {
                           if (!window.__vip.longAim || !window.__vipAim.dragging) return;
@@ -376,7 +391,6 @@ jobs:
                           if (a.dragging === 'tip') {
                               a.tipX = x;
                               a.tipY = y;
-                              // Achicar bola según distancia
                               var len = dist(a.ghostX, a.ghostY, a.tipX, a.tipY);
                               a.ghostR = Math.max(9, 17 - (len / 55));
                           } else if (a.dragging === 'ghost') {
@@ -388,23 +402,23 @@ jobs:
                           }
                           drawGhost();
                           e.preventDefault();
-                      }, {passive: false});
+                          e.stopPropagation();
+                      }, {passive: false, capture: true});
 
                       document.addEventListener('pointerup', function() {
                           window.__vipAim.dragging = null;
-                      });
+                      }, {capture: true});
 
-                      // Doble toque en la punta → activar/desactivar línea de rebote
+                      // Double-tap tip → toggle bounce line
                       var lastTap = 0;
                       document.addEventListener('pointerdown', function(e) {
                           if (!window.__vip.longAim || !window.__vipAim.visible) return;
                           var now = Date.now();
                           if (now - lastTap < 280) {
                               var a = window.__vipAim;
-                              if (dist(e.clientX, e.clientY, a.tipX, a.tipY) < 30) {
+                              if (dist(e.clientX, e.clientY, a.tipX, a.tipY) < 32) {
                                   a.hasBounce = !a.hasBounce;
                                   if (a.hasBounce) {
-                                      // Posición inicial del rebote
                                       var dx = a.tipX - a.ghostX;
                                       var dy = a.tipY - a.ghostY;
                                       a.bounceX = a.tipX + dx * 0.6;
@@ -414,7 +428,7 @@ jobs:
                               }
                           }
                           lastTap = now;
-                      });
+                      }, {capture: true});
 
                       window.addEventListener('resize', function() {
                           resizeAim();
@@ -435,6 +449,8 @@ jobs:
                   webView.scrollView.minimumZoomScale = 1.0
                   webView.scrollView.maximumZoomScale = 1.0
                   webView.scrollView.contentInsetAdjustmentBehavior = .never
+                  webView.isOpaque = false
+                  webView.backgroundColor = .black
                   view.addSubview(webView)
 
                   setupButtons()
@@ -444,19 +460,8 @@ jobs:
               override func viewDidLayoutSubviews() {
                   super.viewDidLayoutSubviews()
 
-                  let safeBottom = view.safeAreaInsets.bottom
-
-                  if isExternal {
-                      // Mantenemos el fix del botón rojo de abajo
-                      webView.frame = CGRect(
-                          x: 0,
-                          y: 0,
-                          width: view.bounds.width,
-                          height: view.bounds.height - max(safeBottom, 18) - 6
-                      )
-                  } else {
-                      webView.frame = view.bounds
-                  }
+                  // Always full bounds – CSS handles safe-area padding + full background
+                  webView.frame = view.bounds
 
                   if !didSetPos {
                       resetButtonsPos()
@@ -465,8 +470,9 @@ jobs:
               }
 
               func resetButtonsPos() {
-                  homeButton.frame = CGRect(x: 14, y: 12, width: 84, height: 28)
-                  vipButton.frame = CGRect(x: view.bounds.width - 98, y: 12, width: 84, height: 28)
+                  let top = max(view.safeAreaInsets.top, 12)
+                  homeButton.frame = CGRect(x: 14, y: top, width: 84, height: 28)
+                  vipButton.frame = CGRect(x: view.bounds.width - 98, y: top, width: 84, height: 28)
               }
 
               func makeFloatingBtn(title: String, inverted: Bool, action: Selector) -> UIButton {
@@ -495,9 +501,11 @@ jobs:
                   guard let v = g.view else { return }
                   let hw = v.bounds.width / 2
                   let hh = v.bounds.height / 2
+                  let top = max(view.safeAreaInsets.top, 6)
+                  let bottom = max(view.safeAreaInsets.bottom, 8)
                   v.center = CGPoint(
                       x: max(hw + 8, min(view.bounds.width - hw - 8, v.center.x + t.x)),
-                      y: max(hh + 6, min(view.bounds.height - hh - 8, v.center.y + t.y))
+                      y: max(hh + top, min(view.bounds.height - hh - bottom, v.center.y + t.y))
                   )
                   g.setTranslation(.zero, in: view)
               }
@@ -544,23 +552,84 @@ jobs:
                               });
                           }
 
-                          // Resolution → solo pixeliza
+                          // ===== REAL RESOLUTION / PIXELATION =====
+                          // Force lower internal resolution + pixelated upscale
+                          var scale = \(resScale);
                           document.querySelectorAll('canvas').forEach(function(c) {
                               if (!c.dataset.origW) {
                                   c.dataset.origW = c.width;
                                   c.dataset.origH = c.height;
+                                  c.dataset.origStyleW = c.style.width || (c.width + 'px');
+                                  c.dataset.origStyleH = c.style.height || (c.height + 'px');
                               }
-                              c.width = parseInt(c.dataset.origW);
-                              c.height = parseInt(c.dataset.origH);
-                              c.style.imageRendering = 'pixelated';
-                              c.style.webkitImageRendering = 'pixelated';
+                              var ow = parseInt(c.dataset.origW);
+                              var oh = parseInt(c.dataset.origH);
+
+                              if (scale < 0.99) {
+                                  // Lower internal resolution → pixelated look when stretched
+                                  c.width  = Math.max(1, Math.floor(ow * scale));
+                                  c.height = Math.max(1, Math.floor(oh * scale));
+                                  c.style.width  = ow + 'px';
+                                  c.style.height = oh + 'px';
+                                  c.style.imageRendering = 'pixelated';
+                                  c.style.webkitImageRendering = 'pixelated';
+                                  // Also force crisp edges on the context if possible
+                                  try {
+                                      var ctx = c.getContext('2d');
+                                      if (ctx) {
+                                          ctx.imageSmoothingEnabled = false;
+                                          ctx.webkitImageSmoothingEnabled = false;
+                                      }
+                                  } catch(e) {}
+                              } else {
+                                  // Restore native
+                                  c.width  = ow;
+                                  c.height = oh;
+                                  c.style.width  = c.dataset.origStyleW;
+                                  c.style.height = c.dataset.origStyleH;
+                                  c.style.imageRendering = '';
+                                  c.style.webkitImageRendering = '';
+                              }
                           });
 
-                          // Upscale
-                          var scale = \(upscale);
-                          document.querySelectorAll('canvas, img, video').forEach(function(el) {
+                          // Extra global pixelation overlay (helps when the game re-creates canvases)
+                          var pixelOverlay = document.getElementById('vip-pixel-overlay');
+                          if (scale < 0.99) {
+                              if (!pixelOverlay) {
+                                  pixelOverlay = document.createElement('div');
+                                  pixelOverlay.id = 'vip-pixel-overlay';
+                                  pixelOverlay.style.cssText = 'position:fixed;inset:0;z-index:99990;pointer-events:none;image-rendering:pixelated;background:transparent;';
+                                  document.body.appendChild(pixelOverlay);
+                              }
+                              // Simulate lower res by scaling the whole page content down then up
+                              var bodyScale = Math.max(0.25, scale);
+                              document.documentElement.style.setProperty('--vip-res', bodyScale);
+                              document.body.style.transformOrigin = 'center center';
+                              document.body.style.transform = 'scale(' + bodyScale + ')';
+                              document.body.style.width  = (100 / bodyScale) + '%';
+                              document.body.style.height = (100 / bodyScale) + '%';
+                              document.body.style.imageRendering = 'pixelated';
+                          } else {
+                              if (pixelOverlay) pixelOverlay.remove();
+                              document.body.style.transform = '';
+                              document.body.style.width = '';
+                              document.body.style.height = '';
+                              document.body.style.imageRendering = '';
+                          }
+
+                          // ===== UPSCALLE (DPI-aware) =====
+                          var us = \(upscale);
+                          document.querySelectorAll('canvas, img, video, #game-container, .game, canvas').forEach(function(el) {
                               el.style.transformOrigin = 'center center';
-                              el.style.transform = scale > 1.01 ? 'scale(' + scale + ')' : '';
+                              if (us > 1.01) {
+                                  el.style.transform = 'scale(' + us + ')';
+                                  el.style.imageRendering = 'auto';
+                              } else if (us < 0.99) {
+                                  el.style.transform = 'scale(' + us + ')';
+                                  el.style.imageRendering = 'pixelated';
+                              } else {
+                                  el.style.transform = '';
+                              }
                           });
 
                           // Long Aim
@@ -573,6 +642,7 @@ jobs:
                                   window.__vipAim.canvas = null;
                                   window.__vipAim.ctx = null;
                                   window.__vipAim.visible = false;
+                                  window.__vipAim.dragging = null;
                               }
                           }
                       })();
@@ -617,6 +687,7 @@ jobs:
               }
 
               override var prefersStatusBarHidden: Bool { return true }
+              override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { return .all }
           }
 
           // MARK: - VIP MENU
@@ -628,8 +699,8 @@ jobs:
               static var upscale: Float = 1.0
               static var longAim = false
 
-              let resLabels = ["Native (Pixelated only)", "1080p (Pixelated)", "720p (Pixelated)", "480p (Pixelated)", "360p Retro"]
-              let resValues = [1.0, 0.85, 0.65, 0.45, 0.30]
+              let resLabels = ["Native", "1080p Pixel", "720p Pixel", "480p Pixel", "360p Retro"]
+              let resValues = [1.0, 0.75, 0.55, 0.40, 0.28]
 
               var onApply: ((Bool, Float, Bool, Double, Float, Bool) -> Void)?
 
@@ -687,7 +758,7 @@ jobs:
                   resBtn.layer.cornerRadius = 8
                   resBtn.addTarget(self, action: #selector(pickRes), for: .touchUpInside)
 
-                  upSl.minimumValue = 1.0
+                  upSl.minimumValue = 0.5
                   upSl.maximumValue = 2.0
                   upSl.value = Self.upscale
                   upSl.addTarget(self, action: #selector(changed), for: .valueChanged)
