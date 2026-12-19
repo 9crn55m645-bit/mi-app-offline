@@ -80,48 +80,65 @@ jobs:
                   let cfg = WKWebViewConfiguration()
                   cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
 
-                  // ===== VIP HOOKS (tiempo, velocidad, audio) =====
+                  // ===== VIP HOOKS =====
                   let hookJS = """
                   window.__vip = {
                       freeze: false,
                       speed: 1.0,
                       mute: false,
-                      res: 1.0,
+                      resScale: 1.0,
                       upscale: 1.0,
                       baseTime: performance.now(),
-                      virtualTime: performance.now()
+                      virtualTime: performance.now(),
+                      lastReal: performance.now()
                   };
 
                   (function() {
                       const origPerfNow = performance.now.bind(performance);
                       const origDateNow = Date.now.bind(Date);
                       const startDate = origDateNow();
-                      let lastReal = origPerfNow();
 
                       function getVTime() {
                           const now = origPerfNow();
-                          const dt = now - lastReal;
-                          lastReal = now;
                           if (!window.__vip.freeze) {
+                              const dt = now - window.__vip.lastReal;
                               window.__vip.virtualTime += dt * window.__vip.speed;
                           }
+                          window.__vip.lastReal = now;
                           return window.__vip.virtualTime;
                       }
 
-                      performance.now = () => getVTime();
-                      Date.now = () => Math.floor(startDate + (getVTime() - window.__vip.baseTime));
-
-                      const origSetInterval = window.setInterval;
-                      window.setInterval = function(fn, delay, ...args) {
-                          return origSetInterval(function() {
-                              if (!window.__vip.freeze) fn.apply(this, args);
-                          }, Math.max(4, (delay || 16) / window.__vip.speed));
+                      performance.now = function() { return getVTime(); };
+                      Date.now = function() {
+                          return Math.floor(startDate + (getVTime() - window.__vip.baseTime));
                       };
 
+                      // setInterval / setTimeout
+                      const origSetInterval = window.setInterval;
+                      const origSetTimeout = window.setTimeout;
+
+                      window.setInterval = function(fn, delay, ...args) {
+                          return origSetInterval(function() {
+                              if (!window.__vip.freeze) {
+                                  fn.apply(this, args);
+                              }
+                          }, Math.max(4, (delay || 16) / Math.max(0.01, window.__vip.speed)));
+                      };
+
+                      window.setTimeout = function(fn, delay, ...args) {
+                          return origSetTimeout(function() {
+                              if (!window.__vip.freeze) {
+                                  fn.apply(this, args);
+                              }
+                          }, Math.max(4, (delay || 0) / Math.max(0.01, window.__vip.speed)));
+                      };
+
+                      // requestAnimationFrame - versión segura (no causa pantalla azul)
                       const origRAF = window.requestAnimationFrame;
                       window.requestAnimationFrame = function(cb) {
-                          return origRAF(function() {
+                          return origRAF(function(ts) {
                               if (window.__vip.freeze) {
+                                  // Re-programamos sin avanzar el tiempo real del juego
                                   window.requestAnimationFrame(cb);
                                   return;
                               }
@@ -129,17 +146,20 @@ jobs:
                           });
                       };
 
-                      const origAudioCtx = window.AudioContext || window.webkitAudioContext;
-                      if (origAudioCtx) {
+                      // AudioContext wrapper
+                      const OrigAudioCtx = window.AudioContext || window.webkitAudioContext;
+                      if (OrigAudioCtx) {
                           window.__vipAudioCtxs = [];
-                          const WrappedCtx = function(...a) {
-                              const c = new origAudioCtx(...a);
-                              window.__vipAudioCtxs.push(c);
-                              return c;
-                          };
-                          WrappedCtx.prototype = origAudioCtx.prototype;
-                          window.AudioContext = WrappedCtx;
-                          if (window.webkitAudioContext) window.webkitAudioContext = WrappedCtx;
+                          function WrappedAudioContext(...args) {
+                              const ctx = new OrigAudioCtx(...args);
+                              window.__vipAudioCtxs.push(ctx);
+                              return ctx;
+                          }
+                          WrappedAudioContext.prototype = OrigAudioCtx.prototype;
+                          window.AudioContext = WrappedAudioContext;
+                          if (window.webkitAudioContext) {
+                              window.webkitAudioContext = WrappedAudioContext;
+                          }
                       }
                   })();
                   """
@@ -149,70 +169,74 @@ jobs:
 
                   // ===== SAFE AREA + ESTILOS =====
                   let endJS = """
-                  var m = document.querySelector('meta[name="viewport"]') || document.createElement('meta');
-                  m.name = 'viewport';
-                  m.content = 'width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover';
-                  if (!m.parentNode) document.head.appendChild(m);
+                  (function() {
+                      var m = document.querySelector('meta[name="viewport"]') || document.createElement('meta');
+                      m.name = 'viewport';
+                      m.content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
+                      if (!m.parentNode) document.head.appendChild(m);
 
-                  var s = document.getElementById('ios-fix') || document.createElement('style');
-                  s.id = 'ios-fix';
+                      var s = document.getElementById('ios-fix') || document.createElement('style');
+                      s.id = 'ios-fix';
 
-                  if (location.protocol === 'file:') {
-                      s.innerHTML = `
-                          html, body {
-                              width: 100%; height: 100%;
-                              margin: 0; padding: 0;
-                              overflow: hidden !important;
-                              position: fixed !important;
-                              inset: 0 !important;
-                              touch-action: none !important;
-                          }
-                          body {
-                              box-sizing: border-box !important;
-                              padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left) !important;
-                          }
-                          img[src*="floor-texture.png"] {
-                              position: fixed !important;
-                              inset: 0 !important;
-                              width: 100vw !important;
-                              height: 100vh !important;
-                              object-fit: cover !important;
-                              z-index: -1;
-                          }
-                          [style*="floor-texture.png"] {
-                              background-size: cover !important;
-                              background-position: center !important;
-                          }
-                      `;
-                  } else {
-                      s.innerHTML = `
-                          html {
-                              width: 100%; height: 100%;
-                              margin: 0; padding: 0;
-                          }
-                          body {
-                              box-sizing: border-box !important;
-                              position: fixed !important;
-                              top: env(safe-area-inset-top, 0px) !important;
-                              bottom: env(safe-area-inset-bottom, 0px) !important;
-                              left: env(safe-area-inset-left, 0px) !important;
-                              right: env(safe-area-inset-right, 0px) !important;
-                              width: auto !important;
-                              height: auto !important;
-                              margin: 0 !important;
-                              overflow-y: auto !important;
-                              overflow-x: hidden !important;
-                          }
-                      `;
-                      setTimeout(function() {
-                          var bg = getComputedStyle(document.body).backgroundColor;
-                          if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
-                              document.documentElement.style.backgroundColor = bg;
-                          }
-                      }, 250);
-                  }
+                      if (location.protocol === 'file:') {
+                          s.textContent = `
+                              html, body {
+                                  width: 100% !important;
+                                  height: 100% !important;
+                                  margin: 0 !important;
+                                  padding: 0 !important;
+                                  overflow: hidden !important;
+                                  position: fixed !important;
+                                  inset: 0 !important;
+                                  touch-action: none !important;
+                              }
+                              body {
+                                  box-sizing: border-box !important;
+                                  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left) !important;
+                              }
+                          `;
+                      } else {
+                          // ===== ENLACE EXTERNO - Safe area inferior real =====
+                          s.textContent = `
+                              html {
+                                  width: 100% !important;
+                                  height: 100% !important;
+                                  margin: 0 !important;
+                                  padding: 0 !important;
+                                  background: #000;
+                              }
+                              body {
+                                  box-sizing: border-box !important;
+                                  position: fixed !important;
+                                  top: env(safe-area-inset-top, 0px) !important;
+                                  bottom: env(safe-area-inset-bottom, 0px) !important;
+                                  left: env(safe-area-inset-left, 0px) !important;
+                                  right: env(safe-area-inset-right, 0px) !important;
+                                  width: auto !important;
+                                  height: auto !important;
+                                  margin: 0 !important;
+                                  padding: 0 !important;
+                                  overflow-x: hidden !important;
+                                  overflow-y: auto !important;
+                                  -webkit-overflow-scrolling: touch;
+                              }
+                              /* Evita que elementos fijos se metan debajo de la barra de inicio */
+                              [style*="position: fixed"], [style*="position:fixed"],
+                              .fixed, .sticky, footer, .bottom-bar, .bottom-nav {
+                                  bottom: max(0px, env(safe-area-inset-bottom)) !important;
+                              }
+                          `;
 
-                  if (!s.parentNode) document.head.appendChild(s);
+                          setTimeout(function() {
+                              var bg = getComputedStyle(document.body).backgroundColor;
+                              if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+                                  document.documentElement.style.backgroundColor = bg;
+                              }
+                          }, 300);
+                      }
+
+                      if (!s.parentNode) document.head.appendChild(s);
+                  })();
                   """
                   cfg.userContentController.addUserScript(
                       WKUserScript(source: endJS, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
@@ -302,41 +326,70 @@ jobs:
                   modal.modalTransitionStyle = .crossDissolve
                   modal.onApply = { [weak self] freeze, speed, mute, resScale, upscale in
                       let js = """
-                      window.__vip.freeze = \(freeze);
-                      window.__vip.speed = \(speed);
-                      window.__vip.mute = \(mute);
+                      (function() {
+                          window.__vip.freeze = \(freeze);
+                          window.__vip.speed = \(speed);
+                          window.__vip.mute = \(mute);
+                          window.__vip.resScale = \(resScale);
+                          window.__vip.upscale = \(upscale);
 
-                      document.querySelectorAll('audio, video').forEach(el => {
-                          el.muted = \(mute);
-                          if (\(mute)) el.pause();
-                      });
-
-                      if (window.__vipAudioCtxs) {
-                          window.__vipAudioCtxs.forEach(c => \(mute) ? c.suspend() : c.resume());
-                      }
-
-                      document.querySelectorAll('canvas').forEach(c => {
-                          if (!c.dataset.origW) {
-                              c.dataset.origW = c.width;
-                              c.dataset.origH = c.height;
+                          // Mute
+                          document.querySelectorAll('audio, video').forEach(function(el) {
+                              el.muted = \(mute);
+                              if (\(mute)) el.pause();
+                          });
+                          if (window.__vipAudioCtxs) {
+                              window.__vipAudioCtxs.forEach(function(c) {
+                                  try { \(mute) ? c.suspend() : c.resume(); } catch(e) {}
+                              });
                           }
-                          c.width = Math.round(c.dataset.origW * \(resScale));
-                          c.height = Math.round(c.dataset.origH * \(resScale));
-                          c.style.imageRendering = \(resScale) < 1 ? 'pixelated' : 'auto';
-                      });
 
-                      document.body.style.transform = 'scale(\(upscale))';
-                      document.body.style.transformOrigin = 'center center';
-                      document.body.style.filter = \(upscale) > 1.0 ? 'contrast(1.06) saturate(1.08)' : 'none';
+                          // ===== RESOLUTION =====
+                          // Native (1.0) → solo pixeliza visualmente
+                          // Otras → cambian resolución interna + pixelado
+                          document.querySelectorAll('canvas').forEach(function(c) {
+                              if (!c.dataset.origW) {
+                                  c.dataset.origW = c.width;
+                                  c.dataset.origH = c.height;
+                              }
+
+                              if (\(resScale) === 1.0) {
+                                  // Native: mantener tamaño original + forzar pixelado
+                                  c.width = c.dataset.origW;
+                                  c.height = c.dataset.origH;
+                                  c.style.imageRendering = 'pixelated';
+                                  c.style.webkitImageRendering = 'pixelated';
+                              } else {
+                                  c.width = Math.round(c.dataset.origW * \(resScale));
+                                  c.height = Math.round(c.dataset.origH * \(resScale));
+                                  c.style.imageRendering = 'pixelated';
+                                  c.style.webkitImageRendering = 'pixelated';
+                              }
+                          });
+
+                          // ===== UPSCALE (también ajusta tamaño real de elementos) =====
+                          var scale = \(upscale);
+                          document.documentElement.style.setProperty('--vip-scale', scale);
+
+                          // Aplicamos transform + ajustamos el tamaño del body para que los elementos no se salgan
+                          document.body.style.transformOrigin = 'center top';
+                          document.body.style.transform = 'scale(' + scale + ')';
+                          document.body.style.width = (100 / scale) + '%';
+                          document.body.style.height = (100 / scale) + '%';
+
+                          if (scale > 1.01) {
+                              document.body.style.filter = 'contrast(1.05) saturate(1.06)';
+                          } else {
+                              document.body.style.filter = 'none';
+                          }
+                      })();
                       """
                       self?.webView.evaluateJavaScript(js, completionHandler: nil)
                   }
                   present(modal, animated: true)
               }
 
-              func viewForZooming(in scrollView: UIScrollView) -> UIView? {
-                  return nil
-              }
+              func viewForZooming(in scrollView: UIScrollView) -> UIView? { return nil }
 
               func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
                   if let scheme = navigationAction.request.url?.scheme?.lowercased(),
@@ -366,12 +419,10 @@ jobs:
                   return nil
               }
 
-              override var prefersStatusBarHidden: Bool {
-                  return true
-              }
+              override var prefersStatusBarHidden: Bool { return true }
           }
 
-          // MARK: - Menú VIP
+          // MARK: - VIP MENU (English)
           class VIPMenuController: UIViewController {
               static var freeze = false
               static var speed: Float = 1.0
@@ -379,7 +430,7 @@ jobs:
               static var resIdx = 0
               static var upscale: Float = 1.0
 
-              let resLabels = ["Nativa (100%)", "1080p HD (85%)", "720p (65%)", "480p (45%)", "360p Retro (30%)"]
+              let resLabels = ["Native (Pixelated)", "1080p HD (85%)", "720p (65%)", "480p (45%)", "360p Retro (30%)"]
               let resValues = [1.0, 0.85, 0.65, 0.45, 0.30]
 
               var onApply: ((Bool, Float, Bool, Double, Float) -> Void)?
@@ -411,17 +462,18 @@ jobs:
                   ])
 
                   let title = UILabel()
-                  title.text = "★ MENÚ VIP"
+                  title.text = "★ VIP MENU"
                   title.textColor = .systemYellow
                   title.font = .boldSystemFont(ofSize: 18)
                   title.textAlignment = .center
 
                   freezeSw.isOn = Self.freeze
                   freezeSw.addTarget(self, action: #selector(changed), for: .valueChanged)
-                  let r1 = makeRow(text: "Congelar tiempo", ctrl: freezeSw)
+                  let r1 = makeRow(text: "Freeze time", ctrl: freezeSw)
 
+                  // Speed 0.25x → 19.00x
                   speedSl.minimumValue = 0.25
-                  speedSl.maximumValue = 3.0
+                  speedSl.maximumValue = 19.0
                   speedSl.value = Self.speed
                   speedSl.addTarget(self, action: #selector(changed), for: .valueChanged)
                   speedLbl.textColor = .white
@@ -429,9 +481,9 @@ jobs:
 
                   muteSw.isOn = Self.mute
                   muteSw.addTarget(self, action: #selector(changed), for: .valueChanged)
-                  let r3 = makeRow(text: "Quitar sonido", ctrl: muteSw)
+                  let r3 = makeRow(text: "Mute sound", ctrl: muteSw)
 
-                  resBtn.setTitle("Resolución: \(resLabels[Self.resIdx]) ▾", for: .normal)
+                  resBtn.setTitle("Resolution: \(resLabels[Self.resIdx]) ▾", for: .normal)
                   resBtn.setTitleColor(.white, for: .normal)
                   resBtn.backgroundColor = UIColor.white.withAlphaComponent(0.12)
                   resBtn.layer.cornerRadius = 8
@@ -445,7 +497,7 @@ jobs:
                   upLbl.font = .systemFont(ofSize: 13)
 
                   let close = UIButton(type: .system)
-                  close.setTitle("Cerrar", for: .normal)
+                  close.setTitle("Close", for: .normal)
                   close.setTitleColor(.black, for: .normal)
                   close.backgroundColor = .white
                   close.layer.cornerRadius = 10
@@ -484,20 +536,20 @@ jobs:
               }
 
               func updateLabels() {
-                  speedLbl.text = String(format: "Velocidad del juego: %.2fx", speedSl.value)
-                  upLbl.text = String(format: "Upscale visual: %d%%", Int(upSl.value * 100))
+                  speedLbl.text = String(format: "Game speed: %.2fx", speedSl.value)
+                  upLbl.text = String(format: "Visual upscale: %d%%", Int(upSl.value * 100))
               }
 
               @objc func pickRes() {
-                  let sheet = UIAlertController(title: "Seleccionar resolución", message: nil, preferredStyle: .actionSheet)
+                  let sheet = UIAlertController(title: "Select resolution", message: nil, preferredStyle: .actionSheet)
                   for (i, label) in resLabels.enumerated() {
                       sheet.addAction(UIAlertAction(title: label, style: .default) { _ in
                           Self.resIdx = i
-                          self.resBtn.setTitle("Resolución: \(label) ▾", for: .normal)
+                          self.resBtn.setTitle("Resolution: \(label) ▾", for: .normal)
                           self.changed()
                       })
                   }
-                  sheet.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
+                  sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
                   if let pop = sheet.popoverPresentationController {
                       pop.sourceView = resBtn
                       pop.sourceRect = resBtn.bounds
