@@ -88,6 +88,7 @@ jobs:
                       mute: false,
                       resScale: 1.0,
                       upscale: 1.0,
+                      longAim: false,
                       baseTime: performance.now(),
                       virtualTime: performance.now(),
                       lastReal: performance.now()
@@ -157,7 +158,7 @@ jobs:
                       WKUserScript(source: hookJS, injectionTime: .atDocumentStart, forMainFrameOnly: false)
                   )
 
-                  // ===== SAFE AREA + FONDO =====
+                  // ===== SAFE AREA + LONG AIM =====
                   let endJS = """
                   (function() {
                       var m = document.querySelector('meta[name="viewport"]') || document.createElement('meta');
@@ -169,16 +170,11 @@ jobs:
                       s.id = 'ios-fix';
 
                       if (location.protocol === 'file:') {
-                          // Offline game
                           s.textContent = `
                               html, body {
-                                  width: 100% !important;
-                                  height: 100% !important;
-                                  margin: 0 !important;
-                                  padding: 0 !important;
-                                  overflow: hidden !important;
-                                  position: fixed !important;
-                                  inset: 0 !important;
+                                  width: 100% !important; height: 100% !important;
+                                  margin: 0 !important; padding: 0 !important;
+                                  overflow: hidden !important; position: fixed !important; inset: 0 !important;
                                   touch-action: none !important;
                               }
                               body {
@@ -187,9 +183,7 @@ jobs:
                               }
                           `;
                       } else {
-                          // ===== ENLACE EXTERNO =====
-                          // Fondo se estira en html (cubre toda la pantalla)
-                          // Body se mantiene dentro del safe-area
+                          // ===== ENLACE EXTERNO - BOTTOM SAFE AREA FUERTE =====
                           s.textContent = `
                               html {
                                   width: 100% !important;
@@ -197,52 +191,156 @@ jobs:
                                   margin: 0 !important;
                                   padding: 0 !important;
                                   background-color: #000;
-                                  background-size: cover !important;
-                                  background-position: center !important;
-                                  background-repeat: no-repeat !important;
                               }
                               body {
                                   position: relative !important;
                                   margin: 0 !important;
-                                  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px) !important;
+                                  padding-top: env(safe-area-inset-top, 0px) !important;
+                                  padding-right: env(safe-area-inset-right, 0px) !important;
+                                  padding-left: env(safe-area-inset-left, 0px) !important;
+                                  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 28px) !important;
                                   min-height: 100% !important;
                                   box-sizing: border-box !important;
                                   overflow-x: hidden !important;
                                   background: transparent !important;
                               }
-                              /* Elementos fijos no se meten debajo de la barra de inicio */
-                              [style*="position:fixed"], [style*="position: fixed"],
-                              .fixed, .sticky, footer, .bottom-bar, .bottom-nav, .navbar-bottom {
-                                  bottom: max(12px, env(safe-area-inset-bottom)) !important;
-                                  padding-bottom: env(safe-area-inset-bottom) !important;
+                              /* Forzar que nada se meta debajo de la barra de inicio */
+                              canvas, #game, .game-container, .table, [class*="table"], [class*="canvas"] {
+                                  margin-bottom: env(safe-area-inset-bottom, 0px) !important;
                               }
                           `;
 
-                          // Copiar el fondo del body al html para que se estire de verdad
+                          // Copiar fondo al html
                           setTimeout(function() {
                               try {
                                   var cs = getComputedStyle(document.body);
-                                  var bgColor = cs.backgroundColor;
-                                  var bgImage = cs.backgroundImage;
-
-                                  if (bgImage && bgImage !== 'none') {
-                                      document.documentElement.style.backgroundImage = bgImage;
+                                  if (cs.backgroundImage && cs.backgroundImage !== 'none') {
+                                      document.documentElement.style.backgroundImage = cs.backgroundImage;
                                       document.documentElement.style.backgroundSize = 'cover';
                                       document.documentElement.style.backgroundPosition = 'center';
-                                      document.documentElement.style.backgroundRepeat = 'no-repeat';
                                   }
-                                  if (bgColor && bgColor !== 'rgba(0, 0, 0, 0)' && bgColor !== 'transparent') {
-                                      document.documentElement.style.backgroundColor = bgColor;
+                                  if (cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') {
+                                      document.documentElement.style.backgroundColor = cs.backgroundColor;
                                   }
-
-                                  // Hacemos el body transparente para que se vea el fondo del html
                                   document.body.style.backgroundColor = 'transparent';
                                   document.body.style.backgroundImage = 'none';
                               } catch(e) {}
-                          }, 400);
+                          }, 500);
                       }
 
                       if (!s.parentNode) document.head.appendChild(s);
+
+                      // ===== LONG AIM LINES SYSTEM =====
+                      window.__vipAim = {
+                          active: false,
+                          canvas: null,
+                          ctx: null,
+                          lastX: 0,
+                          lastY: 0,
+                          cueX: 0,
+                          cueY: 0
+                      };
+
+                      function createAimOverlay() {
+                          if (window.__vipAim.canvas) return;
+                          var c = document.createElement('canvas');
+                          c.id = 'vip-aim-overlay';
+                          c.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:99998;';
+                          document.body.appendChild(c);
+                          window.__vipAim.canvas = c;
+                          window.__vipAim.ctx = c.getContext('2d');
+                          resizeAimCanvas();
+                      }
+
+                      function resizeAimCanvas() {
+                          if (!window.__vipAim.canvas) return;
+                          window.__vipAim.canvas.width = window.innerWidth * (window.devicePixelRatio || 1);
+                          window.__vipAim.canvas.height = window.innerHeight * (window.devicePixelRatio || 1);
+                          window.__vipAim.canvas.style.width = window.innerWidth + 'px';
+                          window.__vipAim.canvas.style.height = window.innerHeight + 'px';
+                          window.__vipAim.ctx.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
+                      }
+
+                      function drawLongAim(x, y) {
+                          if (!window.__vip.longAim || !window.__vipAim.ctx) return;
+                          var ctx = window.__vipAim.ctx;
+                          var w = window.innerWidth;
+                          var h = window.innerHeight;
+
+                          ctx.clearRect(0, 0, w, h);
+
+                          // Estimamos la posición de la bola blanca (normalmente más abajo en el centro cuando se apunta)
+                          // Usamos la última posición conocida o el centro inferior de la mesa
+                          var cueX = window.__vipAim.cueX || (w * 0.5);
+                          var cueY = window.__vipAim.cueY || (h * 0.72);
+
+                          // Si el usuario está tocando cerca de la parte inferior, actualizamos la posición de la bola
+                          if (y > h * 0.55) {
+                              window.__vipAim.cueX = x;
+                              window.__vipAim.cueY = y;
+                              cueX = x;
+                              cueY = y;
+                          }
+
+                          var dx = x - cueX;
+                          var dy = y - cueY;
+                          var len = Math.sqrt(dx*dx + dy*dy) || 1;
+                          var nx = dx / len;
+                          var ny = dy / len;
+
+                          // Línea muy larga (predicción extendida)
+                          var longLen = Math.max(w, h) * 1.8;
+
+                          ctx.beginPath();
+                          ctx.moveTo(cueX, cueY);
+                          ctx.lineTo(cueX + nx * longLen, cueY + ny * longLen);
+
+                          // Estilo de línea de predicción
+                          ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+                          ctx.lineWidth = 2.2;
+                          ctx.setLineDash([10, 8]);
+                          ctx.lineCap = 'round';
+                          ctx.stroke();
+
+                          // Línea sólida más corta cerca de la bola (más visible)
+                          ctx.beginPath();
+                          ctx.moveTo(cueX, cueY);
+                          ctx.lineTo(cueX + nx * 180, cueY + ny * 180);
+                          ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+                          ctx.lineWidth = 2.8;
+                          ctx.setLineDash([]);
+                          ctx.stroke();
+                      }
+
+                      function clearAim() {
+                          if (window.__vipAim.ctx) {
+                              window.__vipAim.ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+                          }
+                      }
+
+                      // Eventos de puntero
+                      document.addEventListener('pointerdown', function(e) {
+                          if (!window.__vip.longAim) return;
+                          createAimOverlay();
+                          window.__vipAim.lastX = e.clientX;
+                          window.__vipAim.lastY = e.clientY;
+                          drawLongAim(e.clientX, e.clientY);
+                      }, {passive: true});
+
+                      document.addEventListener('pointermove', function(e) {
+                          if (!window.__vip.longAim) return;
+                          window.__vipAim.lastX = e.clientX;
+                          window.__vipAim.lastY = e.clientY;
+                          drawLongAim(e.clientX, e.clientY);
+                      }, {passive: true});
+
+                      document.addEventListener('pointerup', function() {
+                          if (!window.__vip.longAim) return;
+                          // Dejamos la línea un momento y luego la limpiamos
+                          setTimeout(clearAim, 1200);
+                      }, {passive: true});
+
+                      window.addEventListener('resize', resizeAimCanvas);
                   })();
                   """
                   cfg.userContentController.addUserScript(
@@ -331,7 +429,7 @@ jobs:
                   let modal = VIPMenuController()
                   modal.modalPresentationStyle = .overFullScreen
                   modal.modalTransitionStyle = .crossDissolve
-                  modal.onApply = { [weak self] freeze, speed, mute, resScale, upscale in
+                  modal.onApply = { [weak self] freeze, speed, mute, resScale, upscale, longAim in
                       let js = """
                       (function() {
                           window.__vip.freeze = \(freeze);
@@ -339,8 +437,9 @@ jobs:
                           window.__vip.mute = \(mute);
                           window.__vip.resScale = \(resScale);
                           window.__vip.upscale = \(upscale);
+                          window.__vip.longAim = \(longAim);
 
-                          // ===== MUTE =====
+                          // Mute
                           document.querySelectorAll('audio, video').forEach(function(el) {
                               el.muted = \(mute);
                               if (\(mute)) el.pause();
@@ -351,19 +450,13 @@ jobs:
                               });
                           }
 
-                          // ===== RESOLUTION =====
-                          // Native (1.0) → solo pixeliza visualmente
-                          // Otras → cambian resolución interna
+                          // Resolution
                           document.querySelectorAll('canvas').forEach(function(c) {
                               if (!c.dataset.origW) {
                                   c.dataset.origW = c.width;
                                   c.dataset.origH = c.height;
-                                  c.dataset.origStyleW = c.style.width || '';
-                                  c.dataset.origStyleH = c.style.height || '';
                               }
-
                               if (\(resScale) === 1.0) {
-                                  // Native: tamaño original + pixelado
                                   c.width = parseInt(c.dataset.origW);
                                   c.height = parseInt(c.dataset.origH);
                                   c.style.imageRendering = 'pixelated';
@@ -376,31 +469,23 @@ jobs:
                               }
                           });
 
-                          // ===== VISUAL UPSCALE (real size, no solo zoom) =====
-                          var scale = \(upscale);
-
-                          // Usamos zoom (mejor soporte en iOS WKWebView) + ajustamos canvas display size
-                          document.documentElement.style.zoom = scale;
-
-                          // Ajustamos el tamaño visual de los canvas para que crezcan de verdad
-                          document.querySelectorAll('canvas').forEach(function(c) {
-                              if (c.dataset.origStyleW) {
-                                  // Si tenía tamaño en style, lo escalamos
-                                  // (dejamos que zoom se encargue del resto)
-                              }
-                              // Forzamos que el canvas ocupe más espacio visual cuando upscale > 1
-                              if (scale > 1.01) {
-                                  c.style.transformOrigin = 'center center';
-                              } else {
-                                  c.style.transform = '';
-                              }
-                          });
-
-                          // Nitidez ligera solo cuando se hace upscale
-                          if (scale > 1.01) {
+                          // Upscale
+                          document.documentElement.style.zoom = \(upscale);
+                          if (\(upscale) > 1.01) {
                               document.body.style.filter = 'contrast(1.04) saturate(1.05)';
                           } else {
                               document.body.style.filter = 'none';
+                          }
+
+                          // Long Aim
+                          if (\(longAim)) {
+                              // Aseguramos que el overlay exista
+                              if (typeof createAimOverlay === 'function') createAimOverlay();
+                          } else {
+                              var ov = document.getElementById('vip-aim-overlay');
+                              if (ov) ov.remove();
+                              window.__vipAim.canvas = null;
+                              window.__vipAim.ctx = null;
                           }
                       })();
                       """
@@ -449,11 +534,12 @@ jobs:
               static var mute = false
               static var resIdx = 0
               static var upscale: Float = 1.0
+              static var longAim = false
 
               let resLabels = ["Native (Pixelated)", "1080p HD (85%)", "720p (65%)", "480p (45%)", "360p Retro (30%)"]
               let resValues = [1.0, 0.85, 0.65, 0.45, 0.30]
 
-              var onApply: ((Bool, Float, Bool, Double, Float) -> Void)?
+              var onApply: ((Bool, Float, Bool, Double, Float, Bool) -> Void)?
 
               let freezeSw = UISwitch()
               let speedSl = UISlider()
@@ -462,6 +548,7 @@ jobs:
               let resBtn = UIButton(type: .system)
               let upSl = UISlider()
               let upLbl = UILabel()
+              let longAimSw = UISwitch()
 
               override func viewDidLoad() {
                   super.viewDidLoad()
@@ -515,6 +602,10 @@ jobs:
                   upLbl.textColor = .white
                   upLbl.font = .systemFont(ofSize: 13)
 
+                  longAimSw.isOn = Self.longAim
+                  longAimSw.addTarget(self, action: #selector(changed), for: .valueChanged)
+                  let rLong = makeRow(text: "Long Aim Lines", ctrl: longAimSw)
+
                   let close = UIButton(type: .system)
                   close.setTitle("Close", for: .normal)
                   close.setTitleColor(.black, for: .normal)
@@ -524,7 +615,7 @@ jobs:
                   close.addTarget(self, action: #selector(dismissSelf), for: .touchUpInside)
 
                   let stack = UIStackView(arrangedSubviews: [
-                      title, r1, speedLbl, speedSl, r3, resBtn, upLbl, upSl, close
+                      title, r1, speedLbl, speedSl, r3, resBtn, upLbl, upSl, rLong, close
                   ])
                   stack.axis = .vertical
                   stack.spacing = 12
@@ -581,8 +672,9 @@ jobs:
                   Self.speed = speedSl.value
                   Self.mute = muteSw.isOn
                   Self.upscale = upSl.value
+                  Self.longAim = longAimSw.isOn
                   updateLabels()
-                  onApply?(Self.freeze, Self.speed, Self.mute, resValues[Self.resIdx], Self.upscale)
+                  onApply?(Self.freeze, Self.speed, Self.mute, resValues[Self.resIdx], Self.upscale, Self.longAim)
               }
 
               @objc func dismissSelf() {
