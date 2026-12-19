@@ -113,32 +113,25 @@ jobs:
                           return Math.floor(startDate + (getVTime() - window.__vip.baseTime));
                       };
 
-                      // setInterval / setTimeout
                       const origSetInterval = window.setInterval;
                       const origSetTimeout = window.setTimeout;
 
                       window.setInterval = function(fn, delay, ...args) {
                           return origSetInterval(function() {
-                              if (!window.__vip.freeze) {
-                                  fn.apply(this, args);
-                              }
+                              if (!window.__vip.freeze) fn.apply(this, args);
                           }, Math.max(4, (delay || 16) / Math.max(0.01, window.__vip.speed)));
                       };
 
                       window.setTimeout = function(fn, delay, ...args) {
                           return origSetTimeout(function() {
-                              if (!window.__vip.freeze) {
-                                  fn.apply(this, args);
-                              }
+                              if (!window.__vip.freeze) fn.apply(this, args);
                           }, Math.max(4, (delay || 0) / Math.max(0.01, window.__vip.speed)));
                       };
 
-                      // requestAnimationFrame - versión segura (no causa pantalla azul)
                       const origRAF = window.requestAnimationFrame;
                       window.requestAnimationFrame = function(cb) {
                           return origRAF(function(ts) {
                               if (window.__vip.freeze) {
-                                  // Re-programamos sin avanzar el tiempo real del juego
                                   window.requestAnimationFrame(cb);
                                   return;
                               }
@@ -146,7 +139,6 @@ jobs:
                           });
                       };
 
-                      // AudioContext wrapper
                       const OrigAudioCtx = window.AudioContext || window.webkitAudioContext;
                       if (OrigAudioCtx) {
                           window.__vipAudioCtxs = [];
@@ -157,9 +149,7 @@ jobs:
                           }
                           WrappedAudioContext.prototype = OrigAudioCtx.prototype;
                           window.AudioContext = WrappedAudioContext;
-                          if (window.webkitAudioContext) {
-                              window.webkitAudioContext = WrappedAudioContext;
-                          }
+                          if (window.webkitAudioContext) window.webkitAudioContext = WrappedAudioContext;
                       }
                   })();
                   """
@@ -167,7 +157,7 @@ jobs:
                       WKUserScript(source: hookJS, injectionTime: .atDocumentStart, forMainFrameOnly: false)
                   )
 
-                  // ===== SAFE AREA + ESTILOS =====
+                  // ===== SAFE AREA + FONDO =====
                   let endJS = """
                   (function() {
                       var m = document.querySelector('meta[name="viewport"]') || document.createElement('meta');
@@ -179,6 +169,7 @@ jobs:
                       s.id = 'ios-fix';
 
                       if (location.protocol === 'file:') {
+                          // Offline game
                           s.textContent = `
                               html, body {
                                   width: 100% !important;
@@ -196,43 +187,59 @@ jobs:
                               }
                           `;
                       } else {
-                          // ===== ENLACE EXTERNO - Safe area inferior real =====
+                          // ===== ENLACE EXTERNO =====
+                          // Fondo se estira en html (cubre toda la pantalla)
+                          // Body se mantiene dentro del safe-area
                           s.textContent = `
                               html {
                                   width: 100% !important;
                                   height: 100% !important;
                                   margin: 0 !important;
                                   padding: 0 !important;
-                                  background: #000;
+                                  background-color: #000;
+                                  background-size: cover !important;
+                                  background-position: center !important;
+                                  background-repeat: no-repeat !important;
                               }
                               body {
-                                  box-sizing: border-box !important;
-                                  position: fixed !important;
-                                  top: env(safe-area-inset-top, 0px) !important;
-                                  bottom: env(safe-area-inset-bottom, 0px) !important;
-                                  left: env(safe-area-inset-left, 0px) !important;
-                                  right: env(safe-area-inset-right, 0px) !important;
-                                  width: auto !important;
-                                  height: auto !important;
+                                  position: relative !important;
                                   margin: 0 !important;
-                                  padding: 0 !important;
+                                  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px) !important;
+                                  min-height: 100% !important;
+                                  box-sizing: border-box !important;
                                   overflow-x: hidden !important;
-                                  overflow-y: auto !important;
-                                  -webkit-overflow-scrolling: touch;
+                                  background: transparent !important;
                               }
-                              /* Evita que elementos fijos se metan debajo de la barra de inicio */
-                              [style*="position: fixed"], [style*="position:fixed"],
-                              .fixed, .sticky, footer, .bottom-bar, .bottom-nav {
-                                  bottom: max(0px, env(safe-area-inset-bottom)) !important;
+                              /* Elementos fijos no se meten debajo de la barra de inicio */
+                              [style*="position:fixed"], [style*="position: fixed"],
+                              .fixed, .sticky, footer, .bottom-bar, .bottom-nav, .navbar-bottom {
+                                  bottom: max(12px, env(safe-area-inset-bottom)) !important;
+                                  padding-bottom: env(safe-area-inset-bottom) !important;
                               }
                           `;
 
+                          // Copiar el fondo del body al html para que se estire de verdad
                           setTimeout(function() {
-                              var bg = getComputedStyle(document.body).backgroundColor;
-                              if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
-                                  document.documentElement.style.backgroundColor = bg;
-                              }
-                          }, 300);
+                              try {
+                                  var cs = getComputedStyle(document.body);
+                                  var bgColor = cs.backgroundColor;
+                                  var bgImage = cs.backgroundImage;
+
+                                  if (bgImage && bgImage !== 'none') {
+                                      document.documentElement.style.backgroundImage = bgImage;
+                                      document.documentElement.style.backgroundSize = 'cover';
+                                      document.documentElement.style.backgroundPosition = 'center';
+                                      document.documentElement.style.backgroundRepeat = 'no-repeat';
+                                  }
+                                  if (bgColor && bgColor !== 'rgba(0, 0, 0, 0)' && bgColor !== 'transparent') {
+                                      document.documentElement.style.backgroundColor = bgColor;
+                                  }
+
+                                  // Hacemos el body transparente para que se vea el fondo del html
+                                  document.body.style.backgroundColor = 'transparent';
+                                  document.body.style.backgroundImage = 'none';
+                              } catch(e) {}
+                          }, 400);
                       }
 
                       if (!s.parentNode) document.head.appendChild(s);
@@ -333,7 +340,7 @@ jobs:
                           window.__vip.resScale = \(resScale);
                           window.__vip.upscale = \(upscale);
 
-                          // Mute
+                          // ===== MUTE =====
                           document.querySelectorAll('audio, video').forEach(function(el) {
                               el.muted = \(mute);
                               if (\(mute)) el.pause();
@@ -346,39 +353,52 @@ jobs:
 
                           // ===== RESOLUTION =====
                           // Native (1.0) → solo pixeliza visualmente
-                          // Otras → cambian resolución interna + pixelado
+                          // Otras → cambian resolución interna
                           document.querySelectorAll('canvas').forEach(function(c) {
                               if (!c.dataset.origW) {
                                   c.dataset.origW = c.width;
                                   c.dataset.origH = c.height;
+                                  c.dataset.origStyleW = c.style.width || '';
+                                  c.dataset.origStyleH = c.style.height || '';
                               }
 
                               if (\(resScale) === 1.0) {
-                                  // Native: mantener tamaño original + forzar pixelado
-                                  c.width = c.dataset.origW;
-                                  c.height = c.dataset.origH;
+                                  // Native: tamaño original + pixelado
+                                  c.width = parseInt(c.dataset.origW);
+                                  c.height = parseInt(c.dataset.origH);
                                   c.style.imageRendering = 'pixelated';
                                   c.style.webkitImageRendering = 'pixelated';
                               } else {
-                                  c.width = Math.round(c.dataset.origW * \(resScale));
-                                  c.height = Math.round(c.dataset.origH * \(resScale));
+                                  c.width = Math.round(parseInt(c.dataset.origW) * \(resScale));
+                                  c.height = Math.round(parseInt(c.dataset.origH) * \(resScale));
                                   c.style.imageRendering = 'pixelated';
                                   c.style.webkitImageRendering = 'pixelated';
                               }
                           });
 
-                          // ===== UPSCALE (también ajusta tamaño real de elementos) =====
+                          // ===== VISUAL UPSCALE (real size, no solo zoom) =====
                           var scale = \(upscale);
-                          document.documentElement.style.setProperty('--vip-scale', scale);
 
-                          // Aplicamos transform + ajustamos el tamaño del body para que los elementos no se salgan
-                          document.body.style.transformOrigin = 'center top';
-                          document.body.style.transform = 'scale(' + scale + ')';
-                          document.body.style.width = (100 / scale) + '%';
-                          document.body.style.height = (100 / scale) + '%';
+                          // Usamos zoom (mejor soporte en iOS WKWebView) + ajustamos canvas display size
+                          document.documentElement.style.zoom = scale;
 
+                          // Ajustamos el tamaño visual de los canvas para que crezcan de verdad
+                          document.querySelectorAll('canvas').forEach(function(c) {
+                              if (c.dataset.origStyleW) {
+                                  // Si tenía tamaño en style, lo escalamos
+                                  // (dejamos que zoom se encargue del resto)
+                              }
+                              // Forzamos que el canvas ocupe más espacio visual cuando upscale > 1
+                              if (scale > 1.01) {
+                                  c.style.transformOrigin = 'center center';
+                              } else {
+                                  c.style.transform = '';
+                              }
+                          });
+
+                          // Nitidez ligera solo cuando se hace upscale
                           if (scale > 1.01) {
-                              document.body.style.filter = 'contrast(1.05) saturate(1.06)';
+                              document.body.style.filter = 'contrast(1.04) saturate(1.05)';
                           } else {
                               document.body.style.filter = 'none';
                           }
@@ -422,7 +442,7 @@ jobs:
               override var prefersStatusBarHidden: Bool { return true }
           }
 
-          // MARK: - VIP MENU (English)
+          // MARK: - VIP MENU
           class VIPMenuController: UIViewController {
               static var freeze = false
               static var speed: Float = 1.0
@@ -471,7 +491,6 @@ jobs:
                   freezeSw.addTarget(self, action: #selector(changed), for: .valueChanged)
                   let r1 = makeRow(text: "Freeze time", ctrl: freezeSw)
 
-                  // Speed 0.25x → 19.00x
                   speedSl.minimumValue = 0.25
                   speedSl.maximumValue = 19.0
                   speedSl.value = Self.speed
