@@ -1,17 +1,14 @@
 name: Build Offline HTML IPA
-
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
-
 jobs:
   build:
     runs-on: macos-15
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
-
       - name: Generar proyecto Xcode y App
         run: |
           mkdir -p AppProject/App && cp -r web AppProject/App/web
@@ -36,114 +33,73 @@ jobs:
             </array>
           </dict></plist>
           EOF
-
           cat << 'EOF' > AppProject/App/AppDelegate.swift
           import UIKit
           import WebKit
-
           @main
           class AppDelegate: UIResponder, UIApplicationDelegate {
               var window: UIWindow?
-              func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-                  window = UIWindow(frame: UIScreen.main.bounds)
-                  window?.rootViewController = ViewController()
-                  window?.makeKeyAndVisible()
-                  return true
+              func application(_ a: UIApplication, didFinishLaunchingWithOptions o: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+                  window = UIWindow(frame: UIScreen.main.bounds); window?.rootViewController = ViewController(); window?.makeKeyAndVisible(); return true
               }
           }
-
           class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UIScrollViewDelegate {
-              var webView: WKWebView!
-              var homeButton: UIButton!
-              var didSetInitialPosition = false
-
+              var webView: WKWebView!, homeButton: UIButton!, didSetInitialPosition = false
               override func viewDidLoad() {
-                  super.viewDidLoad()
-                  view.backgroundColor = .black
-                  let config = WKWebViewConfiguration()
-                  config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
-
+                  super.viewDidLoad(); view.backgroundColor = .black
+                  let config = WKWebViewConfiguration(); config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
                   let js = """
                   var m = document.querySelector('meta[name="viewport"]') || document.createElement('meta');
-                  m.name = 'viewport';
-                  m.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+                  m.name = 'viewport'; m.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
                   if (!m.parentNode) document.head.appendChild(m);
-                  var s = document.getElementById('ios-safe-fix') || document.createElement('style');
-                  s.id = 'ios-safe-fix';
+                  var s = document.getElementById('ios-safe-fix') || document.createElement('style'); s.id = 'ios-safe-fix';
                   if (window.location.protocol === 'file:') {
                       s.innerHTML = 'html,body{width:100%;height:100%;margin:0;padding:0;overflow:hidden!important;position:fixed!important;inset:0!important;touch-action:none!important;overscroll-behavior:none!important;}body{box-sizing:border-box!important;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)!important;}img[src*="floor-texture.png"]{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;object-fit:cover!important;pointer-events:none;z-index:-1;}[style*="floor-texture.png"]{background-size:cover!important;background-position:center!important;}';
                   } else {
-                      s.innerHTML = 'html,body{box-sizing:border-box!important;width:100%!important;max-width:100vw!important;overflow-x:hidden!important;margin:0!important;}body{min-height:100vh!important;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)!important;}';
-                      setTimeout(function(){
+                      s.innerHTML = 'html{background:inherit!important;min-height:100vh!important;}body{box-sizing:border-box!important;width:100%!important;max-width:100vw!important;min-height:calc(100vh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px))!important;max-height:calc(100vh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px))!important;overflow-x:hidden!important;margin:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)!important;}';
+                      var fixBottom = function(){
+                          var bg = window.getComputedStyle(document.body).backgroundColor;
+                          if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') document.documentElement.style.backgroundColor = bg;
                           document.querySelectorAll('*').forEach(function(el){
                               var st = window.getComputedStyle(el);
-                              if ((st.position === 'fixed' || st.position === 'sticky') && st.bottom === '0px') {
-                                  el.style.paddingBottom = 'calc(' + (parseFloat(st.paddingBottom)||0) + 'px + env(safe-area-inset-bottom, 0px))';
-                              }
+                              if ((st.position === 'fixed' || st.position === 'sticky' || st.position === 'absolute') && st.bottom === '0px' && el !== document.body && el !== document.documentElement) { el.style.bottom = 'env(safe-area-inset-bottom, 0px)'; }
                           });
-                      }, 400);
+                      };
+                      setTimeout(fixBottom, 200); setTimeout(fixBottom, 800);
                   }
                   if (!s.parentNode) document.head.appendChild(s);
                   """
                   config.userContentController.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
-
-                  webView = WKWebView(frame: view.bounds, configuration: config)
-                  webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                  webView.navigationDelegate = self
-                  webView.uiDelegate = self
-                  webView.scrollView.delegate = self
-                  webView.scrollView.bounces = false
-                  webView.scrollView.isScrollEnabled = false
-                  webView.scrollView.minimumZoomScale = 1.0
-                  webView.scrollView.maximumZoomScale = 1.0
-                  webView.scrollView.contentInsetAdjustmentBehavior = .never
-                  view.addSubview(webView)
-
-                  setupHomeButton()
-                  loadOfflineGame()
+                  webView = WKWebView(frame: view.bounds, configuration: config); webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                  webView.navigationDelegate = self; webView.uiDelegate = self; webView.scrollView.delegate = self
+                  webView.scrollView.bounces = false; webView.scrollView.isScrollEnabled = false; webView.scrollView.minimumZoomScale = 1.0; webView.scrollView.maximumZoomScale = 1.0
+                  webView.scrollView.contentInsetAdjustmentBehavior = .never; view.addSubview(webView)
+                  setupHomeButton(); loadOfflineGame()
               }
-
               override func viewDidLayoutSubviews() {
-                  super.viewDidLayoutSubviews()
-                  webView.frame = view.bounds
+                  super.viewDidLayoutSubviews(); webView.frame = view.bounds
                   if !didSetInitialPosition { resetHomeButtonPosition(); didSetInitialPosition = true }
               }
-
               func resetHomeButtonPosition() { homeButton.frame = CGRect(x: 14, y: 12, width: 84, height: 28) }
-
               func setupHomeButton() {
-                  homeButton = UIButton(type: .system)
-                  homeButton.setTitle("⌂ Home", for: .normal)
-                  homeButton.setTitleColor(.white, for: .normal)
-                  homeButton.titleLabel?.font = UIFont.boldSystemFont(ofSize: 13)
-                  homeButton.backgroundColor = UIColor.black.withAlphaComponent(0.75)
-                  homeButton.layer.cornerRadius = 14
-                  homeButton.layer.borderWidth = 1
-                  homeButton.layer.borderColor = UIColor.white.withAlphaComponent(0.35).cgColor
-                  homeButton.isHidden = true
-                  homeButton.addTarget(self, action: #selector(homeTapped), for: .touchUpInside)
-                  homeButton.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:))))
-                  view.addSubview(homeButton)
+                  homeButton = UIButton(type: .system); homeButton.setTitle("⌂ Home", for: .normal); homeButton.setTitleColor(.white, for: .normal)
+                  homeButton.titleLabel?.font = UIFont.boldSystemFont(ofSize: 13); homeButton.backgroundColor = UIColor.black.withAlphaComponent(0.75)
+                  homeButton.layer.cornerRadius = 14; homeButton.layer.borderWidth = 1; homeButton.layer.borderColor = UIColor.white.withAlphaComponent(0.35).cgColor
+                  homeButton.isHidden = true; homeButton.addTarget(self, action: #selector(homeTapped), for: .touchUpInside)
+                  homeButton.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))); view.addSubview(homeButton)
               }
-
               @objc func handlePan(_ g: UIPanGestureRecognizer) {
-                  let t = g.translation(in: view)
-                  guard let v = g.view else { return }
+                  let t = g.translation(in: view); guard let v = g.view else { return }
                   let hw = v.bounds.width / 2, hh = v.bounds.height / 2
                   v.center = CGPoint(x: max(hw + 8, min(view.bounds.width - hw - 8, v.center.x + t.x)), y: max(hh + 6, min(view.bounds.height - hh - 8, v.center.y + t.y)))
                   g.setTranslation(.zero, in: view)
               }
-
               func loadOfflineGame() {
                   homeButton.isHidden = true; webView.scrollView.isScrollEnabled = false; resetHomeButtonPosition()
-                  if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "web") {
-                      webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
-                  }
+                  if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "web") { webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent()) }
               }
-
               @objc func homeTapped() { loadOfflineGame() }
               func viewForZooming(in scrollView: UIScrollView) -> UIView? { return nil }
-
               func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
                   if let scheme = navigationAction.request.url?.scheme?.lowercased(), navigationAction.targetFrame?.isMainFrame ?? true {
                       if scheme == "http" || scheme == "https" { resetHomeButtonPosition(); homeButton.isHidden = false; webView.scrollView.isScrollEnabled = true }
@@ -151,19 +107,13 @@ jobs:
                   }
                   decisionHandler(.allow)
               }
-
               func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-                  if navigationAction.targetFrame == nil {
-                      resetHomeButtonPosition(); homeButton.isHidden = false; webView.scrollView.isScrollEnabled = true
-                      webView.load(navigationAction.request)
-                  }
+                  if navigationAction.targetFrame == nil { resetHomeButtonPosition(); homeButton.isHidden = false; webView.scrollView.isScrollEnabled = true; webView.load(navigationAction.request) }
                   return nil
               }
-
               override var prefersStatusBarHidden: Bool { return true }
           }
           EOF
-
       - name: Compilar binario y empaquetar IPA
         run: |
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
@@ -173,7 +123,6 @@ jobs:
           cp -r AppProject/App/web Payload/OfflineApp.app/web
           codesign --force --sign - --timestamp=none Payload/OfflineApp.app
           zip -r OfflineApp.ipa Payload
-          
       - name: Subir IPA generado
         uses: actions/upload-artifact@v4
         with:
