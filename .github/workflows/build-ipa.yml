@@ -81,7 +81,7 @@ jobs:
                   let cfg = WKWebViewConfiguration()
                   cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
 
-                  // ===== VIP HOOKS (Freeze arreglado) =====
+                  // ===== VIP HOOKS =====
                   let hookJS = """
                   window.__vip = {
                       freeze: false,
@@ -104,10 +104,7 @@ jobs:
                       function getVTime() {
                           const now = origPerfNow();
                           if (window.__vip.freeze) {
-                              // Congelado: devolvemos siempre el mismo tiempo (no avanza)
-                              if (window.__vip.frozenTime === 0) {
-                                  window.__vip.frozenTime = window.__vip.virtualTime;
-                              }
+                              if (window.__vip.frozenTime === 0) window.__vip.frozenTime = window.__vip.virtualTime;
                               return window.__vip.frozenTime;
                           } else {
                               window.__vip.frozenTime = 0;
@@ -138,8 +135,6 @@ jobs:
                           }, Math.max(4, (delay || 0) / Math.max(0.01, window.__vip.speed)));
                       };
 
-                      // RAF: siempre llama al callback (evita pantalla negra)
-                      // Solo congela el tiempo que se le pasa
                       const origRAF = window.requestAnimationFrame;
                       window.requestAnimationFrame = function(cb) {
                           return origRAF(function(ts) {
@@ -165,7 +160,7 @@ jobs:
                       WKUserScript(source: hookJS, injectionTime: .atDocumentStart, forMainFrameOnly: false)
                   )
 
-                  // ===== ESTILOS + LONG AIM (Ghost Ball) =====
+                  // ===== ESTILOS + GHOST BALL =====
                   let endJS = """
                   (function() {
                       var m = document.querySelector('meta[name="viewport"]') || document.createElement('meta');
@@ -177,42 +172,73 @@ jobs:
                       s.id = 'ios-fix';
 
                       if (location.protocol === 'file:') {
+                          // OFFLINE
                           s.textContent = `
                               html, body {
-                                  width: 100% !important; height: 100% !important;
-                                  margin: 0 !important; padding: 0 !important;
-                                  overflow: hidden !important; position: fixed !important; inset: 0 !important;
+                                  width: 100% !important;
+                                  height: 100% !important;
+                                  margin: 0 !important;
+                                  padding: 0 !important;
+                                  overflow: hidden !important;
+                                  position: fixed !important;
+                                  inset: 0 !important;
+                                  background-size: cover !important;
+                                  background-position: center !important;
                               }
                           `;
                       } else {
+                          // ENLACE EXTERNO
                           s.textContent = `
                               html {
                                   width: 100% !important;
                                   height: 100% !important;
                                   margin: 0 !important;
                                   padding: 0 !important;
-                                  background: #000;
+                                  background-color: #000;
+                                  background-size: cover !important;
+                                  background-position: center center !important;
+                                  background-repeat: no-repeat !important;
                               }
                               body {
                                   margin: 0 !important;
                                   padding: 0 !important;
                                   background: transparent !important;
+                                  min-height: 100% !important;
                               }
                           `;
+
+                          // Copiar fondo del body al html (para que se estire completo)
+                          setTimeout(function() {
+                              try {
+                                  var cs = getComputedStyle(document.body);
+                                  if (cs.backgroundImage && cs.backgroundImage !== 'none') {
+                                      document.documentElement.style.backgroundImage = cs.backgroundImage;
+                                      document.documentElement.style.backgroundSize = 'cover';
+                                      document.documentElement.style.backgroundPosition = 'center center';
+                                  }
+                                  if (cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') {
+                                      document.documentElement.style.backgroundColor = cs.backgroundColor;
+                                  }
+                                  document.body.style.background = 'transparent';
+                              } catch(e) {}
+                          }, 600);
                       }
                       if (!s.parentNode) document.head.appendChild(s);
 
-                      // ===== GHOST BALL + LONG AIM SYSTEM =====
+                      // ===== GHOST BALL + LONG AIM (solo control points) =====
                       window.__vipAim = {
                           active: false,
                           canvas: null,
                           ctx: null,
                           ghostX: 0,
                           ghostY: 0,
-                          ghostR: 18,
+                          ghostR: 16,
                           tipX: 0,
                           tipY: 0,
-                          dragging: null, // 'ghost' | 'tip' | null
+                          bounceX: 0,
+                          bounceY: 0,
+                          hasBounce: false,
+                          dragging: null, // 'ghost' | 'tip' | 'bounce'
                           visible: false
                       };
 
@@ -246,21 +272,40 @@ jobs:
 
                           ctx.clearRect(0, 0, w, h);
 
-                          // Línea de aim alargada
+                          // Línea principal (LISA)
                           ctx.beginPath();
                           ctx.moveTo(a.ghostX, a.ghostY);
                           ctx.lineTo(a.tipX, a.tipY);
-                          ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-                          ctx.lineWidth = 2.5;
-                          ctx.setLineDash([8, 6]);
+                          ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+                          ctx.lineWidth = 2.8;
                           ctx.lineCap = 'round';
+                          ctx.setLineDash([]);          // ← línea lisa
                           ctx.stroke();
-                          ctx.setLineDash([]);
 
-                          // Punta de la línea (controlador)
+                          // Línea de rebote (si existe)
+                          if (a.hasBounce) {
+                              ctx.beginPath();
+                              ctx.moveTo(a.tipX, a.tipY);
+                              ctx.lineTo(a.bounceX, a.bounceY);
+                              ctx.strokeStyle = 'rgba(255,220,80,0.75)';
+                              ctx.lineWidth = 2.2;
+                              ctx.setLineDash([]);
+                              ctx.stroke();
+
+                              // Control del rebote
+                              ctx.beginPath();
+                              ctx.arc(a.bounceX, a.bounceY, 9, 0, Math.PI * 2);
+                              ctx.fillStyle = 'rgba(255,200,50,0.9)';
+                              ctx.fill();
+                              ctx.strokeStyle = '#fff';
+                              ctx.lineWidth = 1.5;
+                              ctx.stroke();
+                          }
+
+                          // Punta del aim (control principal)
                           ctx.beginPath();
-                          ctx.arc(a.tipX, a.tipY, 11, 0, Math.PI * 2);
-                          ctx.fillStyle = 'rgba(255, 220, 50, 0.9)';
+                          ctx.arc(a.tipX, a.tipY, 10, 0, Math.PI * 2);
+                          ctx.fillStyle = 'rgba(255, 230, 60, 0.95)';
                           ctx.fill();
                           ctx.strokeStyle = '#fff';
                           ctx.lineWidth = 2;
@@ -269,21 +314,17 @@ jobs:
                           // Bola fantasma
                           ctx.beginPath();
                           ctx.arc(a.ghostX, a.ghostY, a.ghostR, 0, Math.PI * 2);
-                          ctx.fillStyle = 'rgba(255,255,255,0.35)';
+                          ctx.fillStyle = 'rgba(255,255,255,0.32)';
                           ctx.fill();
-                          ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-                          ctx.lineWidth = 2.5;
+                          ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+                          ctx.lineWidth = 2.4;
                           ctx.stroke();
 
-                          // Centro de la bola fantasma
+                          // Centro
                           ctx.beginPath();
-                          ctx.arc(a.ghostX, a.ghostY, 3, 0, Math.PI * 2);
+                          ctx.arc(a.ghostX, a.ghostY, 2.8, 0, Math.PI * 2);
                           ctx.fillStyle = '#fff';
                           ctx.fill();
-                      }
-
-                      function getPos(e) {
-                          return { x: e.clientX, y: e.clientY };
                       }
 
                       function dist(x1,y1,x2,y2) {
@@ -293,51 +334,57 @@ jobs:
                       document.addEventListener('pointerdown', function(e) {
                           if (!window.__vip.longAim) return;
                           createAimOverlay();
-                          var p = getPos(e);
+                          var x = e.clientX, y = e.clientY;
+                          var a = window.__vipAim;
 
-                          if (!window.__vipAim.visible) {
-                              // Primera vez: colocamos la bola fantasma
-                              window.__vipAim.ghostX = p.x;
-                              window.__vipAim.ghostY = p.y;
-                              window.__vipAim.ghostR = 18;
-                              window.__vipAim.tipX = p.x;
-                              window.__vipAim.tipY = p.y - 160;
-                              window.__vipAim.visible = true;
-                              window.__vipAim.dragging = 'tip';
-                          } else {
-                              // ¿Tocó la punta o la bola?
-                              if (dist(p.x, p.y, window.__vipAim.tipX, window.__vipAim.tipY) < 28) {
-                                  window.__vipAim.dragging = 'tip';
-                              } else if (dist(p.x, p.y, window.__vipAim.ghostX, window.__vipAim.ghostY) < window.__vipAim.ghostR + 12) {
-                                  window.__vipAim.dragging = 'ghost';
-                              } else {
-                                  window.__vipAim.dragging = 'tip';
-                                  window.__vipAim.tipX = p.x;
-                                  window.__vipAim.tipY = p.y;
-                              }
+                          if (!a.visible) {
+                              // Primera activación
+                              a.ghostX = x;
+                              a.ghostY = y;
+                              a.ghostR = 16;
+                              a.tipX = x;
+                              a.tipY = y - 140;
+                              a.hasBounce = false;
+                              a.visible = true;
+                              a.dragging = 'tip';
+                              drawGhost();
+                              e.preventDefault();
+                              return;
                           }
-                          drawGhost();
-                          e.preventDefault();
+
+                          // SOLO se puede arrastrar si tocas un punto de control
+                          if (dist(x, y, a.tipX, a.tipY) < 26) {
+                              a.dragging = 'tip';
+                              e.preventDefault();
+                          } else if (dist(x, y, a.ghostX, a.ghostY) < a.ghostR + 14) {
+                              a.dragging = 'ghost';
+                              e.preventDefault();
+                          } else if (a.hasBounce && dist(x, y, a.bounceX, a.bounceY) < 22) {
+                              a.dragging = 'bounce';
+                              e.preventDefault();
+                          } else {
+                              // Clic fuera → no hace nada (no mueve el aim)
+                              a.dragging = null;
+                          }
                       }, {passive: false});
 
                       document.addEventListener('pointermove', function(e) {
                           if (!window.__vip.longAim || !window.__vipAim.dragging) return;
-                          var p = getPos(e);
+                          var x = e.clientX, y = e.clientY;
+                          var a = window.__vipAim;
 
-                          if (window.__vipAim.dragging === 'tip') {
-                              window.__vipAim.tipX = p.x;
-                              window.__vipAim.tipY = p.y;
-
-                              // La bola fantasma se mueve y se achica según la distancia
-                              var dx = window.__vipAim.tipX - window.__vipAim.ghostX;
-                              var dy = window.__vipAim.tipY - window.__vipAim.ghostY;
-                              var len = Math.sqrt(dx*dx + dy*dy);
-
-                              // Achicar la bola cuando la línea es más larga (efecto de perspectiva)
-                              window.__vipAim.ghostR = Math.max(8, 18 - (len / 40));
-                          } else if (window.__vipAim.dragging === 'ghost') {
-                              window.__vipAim.ghostX = p.x;
-                              window.__vipAim.ghostY = p.y;
+                          if (a.dragging === 'tip') {
+                              a.tipX = x;
+                              a.tipY = y;
+                              // Achicar bola según distancia
+                              var len = dist(a.ghostX, a.ghostY, a.tipX, a.tipY);
+                              a.ghostR = Math.max(9, 17 - (len / 55));
+                          } else if (a.dragging === 'ghost') {
+                              a.ghostX = x;
+                              a.ghostY = y;
+                          } else if (a.dragging === 'bounce') {
+                              a.bounceX = x;
+                              a.bounceY = y;
                           }
                           drawGhost();
                           e.preventDefault();
@@ -345,6 +392,28 @@ jobs:
 
                       document.addEventListener('pointerup', function() {
                           window.__vipAim.dragging = null;
+                      });
+
+                      // Doble toque en la punta → activar/desactivar línea de rebote
+                      var lastTap = 0;
+                      document.addEventListener('pointerdown', function(e) {
+                          if (!window.__vip.longAim || !window.__vipAim.visible) return;
+                          var now = Date.now();
+                          if (now - lastTap < 280) {
+                              var a = window.__vipAim;
+                              if (dist(e.clientX, e.clientY, a.tipX, a.tipY) < 30) {
+                                  a.hasBounce = !a.hasBounce;
+                                  if (a.hasBounce) {
+                                      // Posición inicial del rebote
+                                      var dx = a.tipX - a.ghostX;
+                                      var dy = a.tipY - a.ghostY;
+                                      a.bounceX = a.tipX + dx * 0.6;
+                                      a.bounceY = a.tipY + dy * 0.6;
+                                  }
+                                  drawGhost();
+                              }
+                          }
+                          lastTap = now;
                       });
 
                       window.addEventListener('resize', function() {
@@ -375,15 +444,15 @@ jobs:
               override func viewDidLayoutSubviews() {
                   super.viewDidLayoutSubviews()
 
-                  // ===== FIX FUERTE DEL BOTÓN ROJO DE ABAJO =====
                   let safeBottom = view.safeAreaInsets.bottom
+
                   if isExternal {
-                      // Reducimos la altura del WebView para que nada se meta debajo del home indicator
+                      // Mantenemos el fix del botón rojo de abajo
                       webView.frame = CGRect(
                           x: 0,
                           y: 0,
                           width: view.bounds.width,
-                          height: view.bounds.height - max(safeBottom, 20) - 8
+                          height: view.bounds.height - max(safeBottom, 18) - 6
                       )
                   } else {
                       webView.frame = view.bounds
@@ -475,37 +544,23 @@ jobs:
                               });
                           }
 
-                          // ===== RESOLUTION: SOLO PIXELIZA =====
+                          // Resolution → solo pixeliza
                           document.querySelectorAll('canvas').forEach(function(c) {
                               if (!c.dataset.origW) {
                                   c.dataset.origW = c.width;
                                   c.dataset.origH = c.height;
                               }
-
-                              // Siempre mantenemos el tamaño original
                               c.width = parseInt(c.dataset.origW);
                               c.height = parseInt(c.dataset.origH);
-
-                              if (\(resScale) < 1.0) {
-                                  // Resoluciones bajas: pixelamos fuerte
-                                  c.style.imageRendering = 'pixelated';
-                                  c.style.webkitImageRendering = 'pixelated';
-                              } else {
-                                  // Native: solo pixelado suave
-                                  c.style.imageRendering = 'pixelated';
-                                  c.style.webkitImageRendering = 'pixelated';
-                              }
+                              c.style.imageRendering = 'pixelated';
+                              c.style.webkitImageRendering = 'pixelated';
                           });
 
-                          // ===== UPSCALE REAL (escala elementos, no zoom de página) =====
+                          // Upscale
                           var scale = \(upscale);
                           document.querySelectorAll('canvas, img, video').forEach(function(el) {
                               el.style.transformOrigin = 'center center';
-                              if (scale > 1.01) {
-                                  el.style.transform = 'scale(' + scale + ')';
-                              } else {
-                                  el.style.transform = '';
-                              }
+                              el.style.transform = scale > 1.01 ? 'scale(' + scale + ')' : '';
                           });
 
                           // Long Aim
@@ -534,7 +589,6 @@ jobs:
                      navigationAction.targetFrame?.isMainFrame ?? true {
                       if scheme == "http" || scheme == "https" {
                           isExternal = true
-                          resetButtonsPos()
                           homeButton.isHidden = false
                           vipButton.isHidden = false
                           webView.scrollView.isScrollEnabled = true
@@ -553,7 +607,6 @@ jobs:
               func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
                   if navigationAction.targetFrame == nil {
                       isExternal = true
-                      resetButtonsPos()
                       homeButton.isHidden = false
                       vipButton.isHidden = false
                       webView.scrollView.isScrollEnabled = true
