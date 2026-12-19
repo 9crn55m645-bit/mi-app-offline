@@ -83,7 +83,7 @@ jobs:
                   cfg.allowsInlineMediaPlayback = true
                   cfg.mediaTypesRequiringUserActionForPlayback = []
 
-                  // ===== VIP HOOKS =====
+                  // ===== VIP HOOKS (improved freeze) =====
                   let hookJS = """
                   window.__vip = {
                       freeze: false,
@@ -95,7 +95,8 @@ jobs:
                       baseTime: performance.now(),
                       virtualTime: performance.now(),
                       lastReal: performance.now(),
-                      frozenTime: 0
+                      frozenTime: 0,
+                      freezeStart: 0
                   };
 
                   (function() {
@@ -106,15 +107,21 @@ jobs:
                       function getVTime() {
                           const now = origPerfNow();
                           if (window.__vip.freeze) {
-                              if (window.__vip.frozenTime === 0) window.__vip.frozenTime = window.__vip.virtualTime;
+                              if (window.__vip.frozenTime === 0) {
+                                  window.__vip.frozenTime = window.__vip.virtualTime;
+                              }
                               return window.__vip.frozenTime;
                           } else {
-                              window.__vip.frozenTime = 0;
+                              if (window.__vip.frozenTime !== 0) {
+                                  // resume from frozen point
+                                  window.__vip.lastReal = now;
+                                  window.__vip.frozenTime = 0;
+                              }
                               const dt = now - window.__vip.lastReal;
                               window.__vip.virtualTime += dt * window.__vip.speed;
+                              window.__vip.lastReal = now;
+                              return window.__vip.virtualTime;
                           }
-                          window.__vip.lastReal = now;
-                          return window.__vip.virtualTime;
                       }
 
                       performance.now = function() { return getVTime(); };
@@ -122,8 +129,11 @@ jobs:
                           return Math.floor(startDate + (getVTime() - window.__vip.baseTime));
                       };
 
+                      // Freeze-aware timers
                       const origSetInterval = window.setInterval;
                       const origSetTimeout = window.setTimeout;
+                      const origClearInterval = window.clearInterval;
+                      const origClearTimeout = window.clearTimeout;
 
                       window.setInterval = function(fn, delay, ...args) {
                           return origSetInterval(function() {
@@ -137,13 +147,20 @@ jobs:
                           }, Math.max(4, (delay || 0) / Math.max(0.01, window.__vip.speed)));
                       };
 
+                      // requestAnimationFrame freeze
                       const origRAF = window.requestAnimationFrame;
                       window.requestAnimationFrame = function(cb) {
                           return origRAF(function(ts) {
-                              cb(getVTime());
+                              if (window.__vip.freeze) {
+                                  // keep calling but with frozen timestamp so game loop pauses
+                                  cb(window.__vip.frozenTime || getVTime());
+                              } else {
+                                  cb(getVTime());
+                              }
                           });
                       };
 
+                      // Audio freeze helper
                       const OrigAudioCtx = window.AudioContext || window.webkitAudioContext;
                       if (OrigAudioCtx) {
                           window.__vipAudioCtxs = [];
@@ -162,10 +179,10 @@ jobs:
                       WKUserScript(source: hookJS, injectionTime: .atDocumentStart, forMainFrameOnly: false)
                   )
 
-                  // ===== ESTILOS + SAFE AREA + GHOST BALL =====
+                  // ===== ESTILOS + SAFE AREA + GHOST BALL + SLIDER =====
                   let endJS = """
                   (function() {
-                      // Viewport correct + safe-area
+                      // Viewport + safe-area
                       var m = document.querySelector('meta[name="viewport"]') || document.createElement('meta');
                       m.name = 'viewport';
                       m.content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
@@ -174,7 +191,6 @@ jobs:
                       var s = document.getElementById('ios-fix') || document.createElement('style');
                       s.id = 'ios-fix';
 
-                      // Common rules for both offline & external
                       var common = `
                           html, body {
                               width: 100% !important;
@@ -191,7 +207,6 @@ jobs:
                               -webkit-user-select: none;
                               user-select: none;
                           }
-                          /* Content stays inside safe area, background stays full-bleed */
                           body {
                               padding-top: env(safe-area-inset-top) !important;
                               padding-bottom: env(safe-area-inset-bottom) !important;
@@ -202,24 +217,12 @@ jobs:
                       `;
 
                       if (location.protocol === 'file:') {
-                          // OFFLINE
-                          s.textContent = common + `
-                              html {
-                                  background-color: #000 !important;
-                              }
-                          `;
+                          s.textContent = common + `html { background-color: #000 !important; }`;
                       } else {
-                          // EXTERNAL LINK
                           s.textContent = common + `
-                              html {
-                                  background-color: #000 !important;
-                              }
-                              body {
-                                  background: transparent !important;
-                              }
+                              html { background-color: #000 !important; }
+                              body { background: transparent !important; }
                           `;
-
-                          // Copy background from body → html so it stretches full
                           setTimeout(function() {
                               try {
                                   var cs = getComputedStyle(document.body);
@@ -238,7 +241,7 @@ jobs:
                       }
                       if (!s.parentNode) document.head.appendChild(s);
 
-                      // ===== GHOST BALL + LONG AIM =====
+                      // ===== GHOST BALL + LONG AIM + SIZE SLIDER =====
                       window.__vipAim = {
                           active: false,
                           canvas: null,
@@ -252,14 +255,16 @@ jobs:
                           bounceY: 0,
                           hasBounce: false,
                           dragging: null,
-                          visible: false
+                          visible: false,
+                          sizeSliderX: 0,
+                          sizeSliderY: 0,
+                          sizeDragging: false
                       };
 
                       function createAimOverlay() {
                           if (window.__vipAim.canvas) return;
                           var c = document.createElement('canvas');
                           c.id = 'vip-aim-overlay';
-                          // CRITICAL: pointer-events:none so the game underneath stays interactive
                           c.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;z-index:99999;pointer-events:none;touch-action:none;';
                           document.body.appendChild(c);
                           window.__vipAim.canvas = c;
@@ -286,7 +291,7 @@ jobs:
 
                           ctx.clearRect(0, 0, w, h);
 
-                          // Main line (solid)
+                          // Main aim line
                           ctx.beginPath();
                           ctx.moveTo(a.ghostX, a.ghostY);
                           ctx.lineTo(a.tipX, a.tipY);
@@ -303,7 +308,6 @@ jobs:
                               ctx.lineTo(a.bounceX, a.bounceY);
                               ctx.strokeStyle = 'rgba(255,220,80,0.75)';
                               ctx.lineWidth = 2.2;
-                              ctx.setLineDash([]);
                               ctx.stroke();
 
                               ctx.beginPath();
@@ -338,13 +342,47 @@ jobs:
                           ctx.arc(a.ghostX, a.ghostY, 2.8, 0, Math.PI * 2);
                           ctx.fillStyle = '#fff';
                           ctx.fill();
+
+                          // ===== SIZE SLIDER (↔️) next to the long line =====
+                          // Place slider slightly to the right of the midpoint of the aim line
+                          var midX = (a.ghostX + a.tipX) / 2;
+                          var midY = (a.ghostY + a.tipY) / 2;
+                          a.sizeSliderX = midX + 28;
+                          a.sizeSliderY = midY;
+
+                          // Slider track
+                          ctx.beginPath();
+                          ctx.moveTo(a.sizeSliderX - 22, a.sizeSliderY);
+                          ctx.lineTo(a.sizeSliderX + 22, a.sizeSliderY);
+                          ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+                          ctx.lineWidth = 4;
+                          ctx.lineCap = 'round';
+                          ctx.stroke();
+
+                          // Slider knob (maps ghostR 8 → 36)
+                          var t = (a.ghostR - 8) / (36 - 8);
+                          t = Math.max(0, Math.min(1, t));
+                          var knobX = a.sizeSliderX - 22 + t * 44;
+
+                          ctx.beginPath();
+                          ctx.arc(knobX, a.sizeSliderY, 9, 0, Math.PI * 2);
+                          ctx.fillStyle = 'rgba(255,255,255,0.95)';
+                          ctx.fill();
+                          ctx.strokeStyle = '#111';
+                          ctx.lineWidth = 1.5;
+                          ctx.stroke();
+
+                          // ↔️ icon hint
+                          ctx.font = '13px system-ui';
+                          ctx.fillStyle = 'rgba(255,255,255,0.7)';
+                          ctx.textAlign = 'center';
+                          ctx.fillText('↔️', a.sizeSliderX, a.sizeSliderY - 14);
                       }
 
                       function dist(x1,y1,x2,y2) {
                           return Math.sqrt((x1-x2)*(x1-x2) + (y1-y2)*(y1-y2));
                       }
 
-                      // Listeners on document – only block when actually interacting with controls
                       document.addEventListener('pointerdown', function(e) {
                           if (!window.__vip.longAim) return;
                           createAimOverlay();
@@ -366,6 +404,19 @@ jobs:
                               return;
                           }
 
+                          // Check size slider first
+                          var midX = (a.ghostX + a.tipX) / 2;
+                          var midY = (a.ghostY + a.tipY) / 2;
+                          var sliderX = midX + 28;
+                          var sliderY = midY;
+                          if (dist(x, y, sliderX, sliderY) < 32) {
+                              a.sizeDragging = true;
+                              a.dragging = null;
+                              e.preventDefault();
+                              e.stopPropagation();
+                              return;
+                          }
+
                           if (dist(x, y, a.tipX, a.tipY) < 28) {
                               a.dragging = 'tip';
                               e.preventDefault();
@@ -379,20 +430,34 @@ jobs:
                               e.preventDefault();
                               e.stopPropagation();
                           } else {
-                              a.dragging = null; // let the game receive the touch
+                              a.dragging = null;
                           }
                       }, {passive: false, capture: true});
 
                       document.addEventListener('pointermove', function(e) {
-                          if (!window.__vip.longAim || !window.__vipAim.dragging) return;
+                          if (!window.__vip.longAim) return;
                           var x = e.clientX, y = e.clientY;
                           var a = window.__vipAim;
+
+                          if (a.sizeDragging) {
+                              // Map horizontal drag to radius 8 → 36
+                              var midX = (a.ghostX + a.tipX) / 2;
+                              var sliderX = midX + 28;
+                              var t = (x - (sliderX - 22)) / 44;
+                              t = Math.max(0, Math.min(1, t));
+                              a.ghostR = 8 + t * (36 - 8);
+                              drawGhost();
+                              e.preventDefault();
+                              e.stopPropagation();
+                              return;
+                          }
+
+                          if (!a.dragging) return;
 
                           if (a.dragging === 'tip') {
                               a.tipX = x;
                               a.tipY = y;
-                              var len = dist(a.ghostX, a.ghostY, a.tipX, a.tipY);
-                              a.ghostR = Math.max(9, 17 - (len / 55));
+                              // NO longer auto-change ghostR when stretching
                           } else if (a.dragging === 'ghost') {
                               a.ghostX = x;
                               a.ghostY = y;
@@ -407,9 +472,10 @@ jobs:
 
                       document.addEventListener('pointerup', function() {
                           window.__vipAim.dragging = null;
+                          window.__vipAim.sizeDragging = false;
                       }, {capture: true});
 
-                      // Double-tap tip → toggle bounce line
+                      // Double-tap tip → toggle bounce
                       var lastTap = 0;
                       document.addEventListener('pointerdown', function(e) {
                           if (!window.__vip.longAim || !window.__vipAim.visible) return;
@@ -459,34 +525,36 @@ jobs:
 
               override func viewDidLayoutSubviews() {
                   super.viewDidLayoutSubviews()
-
-                  // Always full bounds – CSS handles safe-area padding + full background
                   webView.frame = view.bounds
 
                   if !didSetPos {
                       resetButtonsPos()
                       didSetPos = true
+                  } else if isExternal {
+                      // Keep buttons locked in the status / notification bar area
+                      resetButtonsPos()
                   }
               }
 
+              // Buttons fixed inside the top safe-area / notification bar zone
               func resetButtonsPos() {
-                  let top = max(view.safeAreaInsets.top, 12)
-                  homeButton.frame = CGRect(x: 14, y: top, width: 84, height: 28)
-                  vipButton.frame = CGRect(x: view.bounds.width - 98, y: top, width: 84, height: 28)
+                  let top = max(view.safeAreaInsets.top, 8)
+                  homeButton.frame = CGRect(x: 12, y: top + 2, width: 78, height: 26)
+                  vipButton.frame = CGRect(x: view.bounds.width - 90, y: top + 2, width: 78, height: 26)
               }
 
               func makeFloatingBtn(title: String, inverted: Bool, action: Selector) -> UIButton {
                   let btn = UIButton(type: .system)
                   btn.setTitle(title, for: .normal)
                   btn.setTitleColor(inverted ? .black : .white, for: .normal)
-                  btn.titleLabel?.font = .boldSystemFont(ofSize: 13)
-                  btn.backgroundColor = inverted ? UIColor.white.withAlphaComponent(0.9) : UIColor.black.withAlphaComponent(0.75)
-                  btn.layer.cornerRadius = 14
+                  btn.titleLabel?.font = .boldSystemFont(ofSize: 12)
+                  btn.backgroundColor = inverted ? UIColor.white.withAlphaComponent(0.92) : UIColor.black.withAlphaComponent(0.78)
+                  btn.layer.cornerRadius = 13
                   btn.layer.borderWidth = 1
-                  btn.layer.borderColor = (inverted ? UIColor.black : UIColor.white).withAlphaComponent(0.35).cgColor
+                  btn.layer.borderColor = (inverted ? UIColor.black : UIColor.white).withAlphaComponent(0.3).cgColor
                   btn.isHidden = true
                   btn.addTarget(self, action: action, for: .touchUpInside)
-                  btn.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:))))
+                  // NO pan gesture – fixed in the notification bar
                   view.addSubview(btn)
                   return btn
               }
@@ -494,20 +562,6 @@ jobs:
               func setupButtons() {
                   homeButton = makeFloatingBtn(title: "⌂ Home", inverted: false, action: #selector(homeTapped))
                   vipButton = makeFloatingBtn(title: "★ VIP", inverted: true, action: #selector(vipTapped))
-              }
-
-              @objc func handlePan(_ g: UIPanGestureRecognizer) {
-                  let t = g.translation(in: view)
-                  guard let v = g.view else { return }
-                  let hw = v.bounds.width / 2
-                  let hh = v.bounds.height / 2
-                  let top = max(view.safeAreaInsets.top, 6)
-                  let bottom = max(view.safeAreaInsets.bottom, 8)
-                  v.center = CGPoint(
-                      x: max(hw + 8, min(view.bounds.width - hw - 8, v.center.x + t.x)),
-                      y: max(hh + top, min(view.bounds.height - hh - bottom, v.center.y + t.y))
-                  )
-                  g.setTranslation(.zero, in: view)
               }
 
               func loadOfflineGame() {
@@ -552,8 +606,7 @@ jobs:
                               });
                           }
 
-                          // ===== REAL RESOLUTION / PIXELATION =====
-                          // Force lower internal resolution + pixelated upscale
+                          // ===== REAL PIXELATION (not just zoom) =====
                           var scale = \(resScale);
                           document.querySelectorAll('canvas').forEach(function(c) {
                               if (!c.dataset.origW) {
@@ -566,14 +619,12 @@ jobs:
                               var oh = parseInt(c.dataset.origH);
 
                               if (scale < 0.99) {
-                                  // Lower internal resolution → pixelated look when stretched
                                   c.width  = Math.max(1, Math.floor(ow * scale));
                                   c.height = Math.max(1, Math.floor(oh * scale));
                                   c.style.width  = ow + 'px';
                                   c.style.height = oh + 'px';
                                   c.style.imageRendering = 'pixelated';
                                   c.style.webkitImageRendering = 'pixelated';
-                                  // Also force crisp edges on the context if possible
                                   try {
                                       var ctx = c.getContext('2d');
                                       if (ctx) {
@@ -582,7 +633,6 @@ jobs:
                                       }
                                   } catch(e) {}
                               } else {
-                                  // Restore native
                                   c.width  = ow;
                                   c.height = oh;
                                   c.style.width  = c.dataset.origStyleW;
@@ -592,41 +642,30 @@ jobs:
                               }
                           });
 
-                          // Extra global pixelation overlay (helps when the game re-creates canvases)
-                          var pixelOverlay = document.getElementById('vip-pixel-overlay');
+                          // Global body pixelation for non-canvas elements
                           if (scale < 0.99) {
-                              if (!pixelOverlay) {
-                                  pixelOverlay = document.createElement('div');
-                                  pixelOverlay.id = 'vip-pixel-overlay';
-                                  pixelOverlay.style.cssText = 'position:fixed;inset:0;z-index:99990;pointer-events:none;image-rendering:pixelated;background:transparent;';
-                                  document.body.appendChild(pixelOverlay);
-                              }
-                              // Simulate lower res by scaling the whole page content down then up
-                              var bodyScale = Math.max(0.25, scale);
-                              document.documentElement.style.setProperty('--vip-res', bodyScale);
+                              var bodyScale = Math.max(0.22, scale);
                               document.body.style.transformOrigin = 'center center';
                               document.body.style.transform = 'scale(' + bodyScale + ')';
                               document.body.style.width  = (100 / bodyScale) + '%';
                               document.body.style.height = (100 / bodyScale) + '%';
                               document.body.style.imageRendering = 'pixelated';
+                              document.documentElement.style.imageRendering = 'pixelated';
                           } else {
-                              if (pixelOverlay) pixelOverlay.remove();
                               document.body.style.transform = '';
                               document.body.style.width = '';
                               document.body.style.height = '';
                               document.body.style.imageRendering = '';
+                              document.documentElement.style.imageRendering = '';
                           }
 
-                          // ===== UPSCALLE (DPI-aware) =====
+                          // ===== UPSCALLE =====
                           var us = \(upscale);
-                          document.querySelectorAll('canvas, img, video, #game-container, .game, canvas').forEach(function(el) {
+                          document.querySelectorAll('canvas, img, video, #game-container, .game').forEach(function(el) {
                               el.style.transformOrigin = 'center center';
-                              if (us > 1.01) {
+                              if (Math.abs(us - 1.0) > 0.01) {
                                   el.style.transform = 'scale(' + us + ')';
-                                  el.style.imageRendering = 'auto';
-                              } else if (us < 0.99) {
-                                  el.style.transform = 'scale(' + us + ')';
-                                  el.style.imageRendering = 'pixelated';
+                                  el.style.imageRendering = us > 1.01 ? 'auto' : 'pixelated';
                               } else {
                                   el.style.transform = '';
                               }
@@ -643,6 +682,7 @@ jobs:
                                   window.__vipAim.ctx = null;
                                   window.__vipAim.visible = false;
                                   window.__vipAim.dragging = null;
+                                  window.__vipAim.sizeDragging = false;
                               }
                           }
                       })();
@@ -663,6 +703,21 @@ jobs:
                           vipButton.isHidden = false
                           webView.scrollView.isScrollEnabled = true
                           view.setNeedsLayout()
+
+                          // Default visual upscale 90% when opening external link
+                          DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                              VIPMenuController.upscale = 0.9
+                              let js = """
+                              (function() {
+                                  window.__vip.upscale = 0.9;
+                                  document.querySelectorAll('canvas, img, video, #game-container, .game').forEach(function(el) {
+                                      el.style.transformOrigin = 'center center';
+                                      el.style.transform = 'scale(0.9)';
+                                  });
+                              })();
+                              """
+                              webView.evaluateJavaScript(js, completionHandler: nil)
+                          }
                       } else if scheme == "file" {
                           isExternal = false
                           homeButton.isHidden = true
@@ -682,6 +737,21 @@ jobs:
                       webView.scrollView.isScrollEnabled = true
                       view.setNeedsLayout()
                       webView.load(navigationAction.request)
+
+                      // Default 90% upscale also for window.open style links
+                      DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                          VIPMenuController.upscale = 0.9
+                          let js = """
+                          (function() {
+                              window.__vip.upscale = 0.9;
+                              document.querySelectorAll('canvas, img, video, #game-container, .game').forEach(function(el) {
+                                  el.style.transformOrigin = 'center center';
+                                  el.style.transform = 'scale(0.9)';
+                              });
+                          })();
+                          """
+                          webView.evaluateJavaScript(js, completionHandler: nil)
+                      }
                   }
                   return nil
               }
