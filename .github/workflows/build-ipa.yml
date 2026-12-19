@@ -1,8 +1,3 @@
-Aquí tienes el archivo build-ipa.yml actualizado con los tres ajustes solicitados:
-1. Sin desplazamiento/scroll en el juego offline (file://): Se bloquea el arrastre y el desplazamiento de la página (overflow: hidden; position: fixed; touch-action: none y isScrollEnabled = false) únicamente cuando se juega offline, mientras que al abrir enlaces externos (http/https) se vuelve a habilitar el scroll normal para que puedas navegar por la web sin problemas.
-2. Franja segura arriba y abajo en el enlace externo sin estirarse ni salirse: Al cargar una web externa, se ajusta la altura exacta a calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)) junto con el relleno de las zonas seguras arriba y abajo, evitando que botones o barras inferiores se corten o se salgan por debajo de la pantalla.
-3. Botón Home un poco más arriba: Se ajustó su coordenada vertical (y: max(6, topSafe - 30)) para ubicarlo más pegado al borde superior dentro de la franja de notificaciones.
-yaml
 name: Build Offline HTML IPA
 
 on:
