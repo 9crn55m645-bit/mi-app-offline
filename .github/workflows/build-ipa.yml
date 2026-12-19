@@ -1,0 +1,107 @@
+name: Build Offline HTML IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Generar proyecto Xcode y App
+        run: |
+          mkdir -p AppProject/App
+          cp -r web AppProject/App/web
+
+          # Crear Info.plist
+          cat << 'EOF' > AppProject/App/Info.plist
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key>
+            <string>OfflineApp</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.usuario.offlineapp</string>
+            <key>CFBundleName</key>
+            <string>OfflineApp</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>1.0</string>
+            <key>CFBundleVersion</key>
+            <string>1</string>
+            <key>LSRequiresIPhoneOS</key>
+            <true/>
+            <key>UILaunchScreen</key>
+            <dict/>
+            <key>UISupportedInterfaceOrientations</key>
+            <array>
+              <string>UIInterfaceOrientationPortrait</string>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+          </dict>
+          </plist>
+          EOF
+
+          # Crear código Swift (WKWebView pantalla completa offline)
+          cat << 'EOF' > AppProject/App/AppDelegate.swift
+          import UIKit
+          import WebKit
+
+          @main
+          class AppDelegate: UIResponder, UIApplicationDelegate {
+              var window: UIWindow?
+              func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+                  window = UIWindow(frame: UIScreen.main.bounds)
+                  let vc = ViewController()
+                  window?.rootViewController = vc
+                  window?.makeKeyAndVisible()
+                  return true
+              }
+          }
+
+          class ViewController: UIViewController {
+              var webView: WKWebView!
+              override func viewDidLoad() {
+                  super.viewDidLoad()
+                  let config = WKWebViewConfiguration()
+                  config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+                  webView = WKWebView(frame: view.bounds, configuration: config)
+                  webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                  webView.scrollView.bounces = false
+                  view.addSubview(webView)
+
+                  if let indexURL = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "web") {
+                      webView.loadFileURL(indexURL, allowingReadAccessTo: indexURL.deletingLastPathComponent())
+                  }
+              }
+              override var prefersStatusBarHidden: Bool { return true }
+          }
+          EOF
+
+      - name: Compilar binario y empaquetar IPA
+        run: |
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p Payload/OfflineApp.app
+          
+          swiftc AppProject/App/AppDelegate.swift \
+            -sdk "$SDK_PATH" \
+            -target arm64-apple-ios15.0 \
+            -o Payload/OfflineApp.app/OfflineApp
+
+          cp AppProject/App/Info.plist Payload/OfflineApp.app/Info.plist
+          cp -r AppProject/App/web Payload/OfflineApp.app/web
+          
+          zip -r OfflineApp.ipa Payload
+
+      - name: Subir IPA generado
+        uses: actions/upload-artifact@v4
+        with:
+          name: OfflineApp-IPA
+          path: OfflineApp.ipa
