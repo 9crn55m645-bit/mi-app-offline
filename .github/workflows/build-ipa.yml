@@ -17,7 +17,6 @@ jobs:
           mkdir -p AppProject/App
           cp -r web AppProject/App/web
 
-          # Crear Info.plist con soporte pantalla completa real
           cat << 'EOF' > AppProject/App/Info.plist
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
@@ -53,7 +52,6 @@ jobs:
           </plist>
           EOF
 
-          # Crear código Swift (Fondo full screen + Safe Area para elementos HTML + botón Home desplazable)
           cat << 'EOF' > AppProject/App/AppDelegate.swift
           import UIKit
           import WebKit
@@ -63,8 +61,7 @@ jobs:
               var window: UIWindow?
               func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
                   window = UIWindow(frame: UIScreen.main.bounds)
-                  let vc = ViewController()
-                  window?.rootViewController = vc
+                  window?.rootViewController = ViewController()
                   window?.makeKeyAndVisible()
                   return true
               }
@@ -82,25 +79,18 @@ jobs:
                   let config = WKWebViewConfiguration()
                   config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
 
-                  let layoutAndZoomJS = """
-                  var meta = document.querySelector('meta[name="viewport"]');
-                  if (!meta) {
-                      meta = document.createElement('meta');
-                      meta.name = 'viewport';
-                      document.head.appendChild(meta);
-                  }
-                  meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+                  let js = """
+                  var m = document.querySelector('meta[name="viewport"]') || document.createElement('meta');
+                  m.name = 'viewport';
+                  m.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+                  if (!m.parentNode) document.head.appendChild(m);
 
-                  var safeStyle = document.getElementById('ios-safe-area-fix');
-                  if (!safeStyle) {
-                      safeStyle = document.createElement('style');
-                      safeStyle.id = 'ios-safe-area-fix';
-                      safeStyle.innerHTML = 'html, body { box-sizing: border-box !important; padding-top: env(safe-area-inset-top, 0px) !important; padding-bottom: env(safe-area-inset-bottom, 0px) !important; padding-left: env(safe-area-inset-left, 0px) !important; padding-right: env(safe-area-inset-right, 0px) !important; }';
-                      document.head.appendChild(safeStyle);
-                  }
+                  var s = document.getElementById('ios-safe-fix') || document.createElement('style');
+                  s.id = 'ios-safe-fix';
+                  s.innerHTML = 'html{width:100%;height:100%;margin:0;padding:0;}body{box-sizing:border-box!important;min-height:100vh;margin:0;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)!important;}img[src*="floor-texture.png"]{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;object-fit:cover!important;pointer-events:none;z-index:-1;}[style*="floor-texture.png"]{background-size:cover!important;background-position:center!important;}';
+                  if (!s.parentNode) document.head.appendChild(s);
                   """
-                  let userScript = WKUserScript(source: layoutAndZoomJS, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
-                  config.userContentController.addUserScript(userScript)
+                  config.userContentController.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
 
                   webView = WKWebView(frame: view.bounds, configuration: config)
                   webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -121,65 +111,58 @@ jobs:
                   super.viewDidLayoutSubviews()
                   webView.frame = view.bounds
                   if !didSetInitialPosition {
-                      let topSafe = view.safeAreaInsets.top
-                      homeButton.frame = CGRect(x: 16, y: topSafe + 78, width: 94, height: 36)
+                      resetHomeButtonPosition()
                       didSetInitialPosition = true
                   }
+              }
+
+              func resetHomeButtonPosition() {
+                  let topSafe = view.safeAreaInsets.top
+                  let yPos = topSafe > 20 ? (topSafe - 24) : 10
+                  homeButton.frame = CGRect(x: 16, y: max(8, yPos), width: 88, height: 32)
               }
 
               func setupHomeButton() {
                   homeButton = UIButton(type: .system)
                   homeButton.setTitle("⌂ Home", for: .normal)
                   homeButton.setTitleColor(.white, for: .normal)
-                  homeButton.titleLabel?.font = UIFont.boldSystemFont(ofSize: 15)
-                  homeButton.backgroundColor = UIColor.black.withAlphaComponent(0.78)
-                  homeButton.layer.cornerRadius = 18
+                  homeButton.titleLabel?.font = UIFont.boldSystemFont(ofSize: 14)
+                  homeButton.backgroundColor = UIColor.black.withAlphaComponent(0.75)
+                  homeButton.layer.cornerRadius = 16
                   homeButton.layer.borderWidth = 1
                   homeButton.layer.borderColor = UIColor.white.withAlphaComponent(0.35).cgColor
                   homeButton.isHidden = true
                   homeButton.addTarget(self, action: #selector(homeTapped), for: .touchUpInside)
-
-                  let panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-                  homeButton.addGestureRecognizer(panGesture)
-
+                  homeButton.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:))))
                   view.addSubview(homeButton)
               }
 
-              @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
-                  let translation = gesture.translation(in: view)
-                  guard let targetView = gesture.view else { return }
-
-                  var newCenter = CGPoint(x: targetView.center.x + translation.x, y: targetView.center.y + translation.y)
-                  let halfW = targetView.bounds.width / 2
-                  let halfH = targetView.bounds.height / 2
-
-                  newCenter.x = max(halfW + 8, min(view.bounds.width - halfW - 8, newCenter.x))
-                  newCenter.y = max(halfH + 8, min(view.bounds.height - halfH - 8, newCenter.y))
-
-                  targetView.center = newCenter
-                  gesture.setTranslation(.zero, in: view)
+              @objc func handlePan(_ g: UIPanGestureRecognizer) {
+                  let t = g.translation(in: view)
+                  guard let v = g.view else { return }
+                  let hw = v.bounds.width / 2, hh = v.bounds.height / 2
+                  v.center = CGPoint(
+                      x: max(hw + 8, min(view.bounds.width - hw - 8, v.center.x + t.x)),
+                      y: max(hh + 8, min(view.bounds.height - hh - 8, v.center.y + t.y))
+                  )
+                  g.setTranslation(.zero, in: view)
               }
 
               func loadOfflineGame() {
                   homeButton.isHidden = true
-                  if let indexURL = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "web") {
-                      webView.loadFileURL(indexURL, allowingReadAccessTo: indexURL.deletingLastPathComponent())
+                  resetHomeButtonPosition()
+                  if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "web") {
+                      webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
                   }
               }
 
-              @objc func homeTapped() {
-                  loadOfflineGame()
-              }
-
-              func viewForZooming(in scrollView: UIScrollView) -> UIView? {
-                  return nil
-              }
+              @objc func homeTapped() { loadOfflineGame() }
+              func viewForZooming(in scrollView: UIScrollView) -> UIView? { return nil }
 
               func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-                  if let url = navigationAction.request.url,
-                     let scheme = url.scheme?.lowercased(),
-                     navigationAction.targetFrame?.isMainFrame ?? true {
+                  if let scheme = navigationAction.request.url?.scheme?.lowercased(), navigationAction.targetFrame?.isMainFrame ?? true {
                       if scheme == "http" || scheme == "https" {
+                          resetHomeButtonPosition()
                           homeButton.isHidden = false
                       } else if scheme == "file" {
                           homeButton.isHidden = true
@@ -190,6 +173,7 @@ jobs:
 
               func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
                   if navigationAction.targetFrame == nil {
+                      resetHomeButtonPosition()
                       homeButton.isHidden = false
                       webView.load(navigationAction.request)
                   }
@@ -204,18 +188,10 @@ jobs:
         run: |
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
           mkdir -p Payload/OfflineApp.app
-          
-          swiftc -parse-as-library \
-            AppProject/App/AppDelegate.swift \
-            -sdk "$SDK_PATH" \
-            -target arm64-apple-ios15.0 \
-            -o Payload/OfflineApp.app/OfflineApp
-
+          swiftc -parse-as-library AppProject/App/AppDelegate.swift -sdk "$SDK_PATH" -target arm64-apple-ios15.0 -o Payload/OfflineApp.app/OfflineApp
           cp AppProject/App/Info.plist Payload/OfflineApp.app/Info.plist
           cp -r AppProject/App/web Payload/OfflineApp.app/web
-
           codesign --force --sign - --timestamp=none Payload/OfflineApp.app
-          
           zip -r OfflineApp.ipa Payload
 
       - name: Subir IPA generado
