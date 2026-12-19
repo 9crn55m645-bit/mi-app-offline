@@ -335,50 +335,70 @@ jobs:
                           return Math.sqrt((x1-x2)*(x1-x2) + (y1-y2)*(y1-y2));
                       }
 
+                      // Only intercept when the pointer is near an aim control
+                      function isNearAimControl(x, y) {
+                          var a = window.__vipAim;
+                          if (!a.visible) return false;
+                          if (dist(x, y, a.tipX, a.tipY) < 28) return true;
+                          if (dist(x, y, a.ghostX, a.ghostY) < a.ghostR + 16) return true;
+                          if (a.hasBounce && dist(x, y, a.bounceX, a.bounceY) < 24) return true;
+
+                          // size slider area
+                          var midX = (a.ghostX + a.tipX) / 2;
+                          var midY = (a.ghostY + a.tipY) / 2;
+                          var sx = midX + 30, sy = midY;
+                          if (dist(x, y, sx, sy) < 32) return true;
+                          return false;
+                      }
+
                       document.addEventListener('pointerdown', function(e) {
                           if (!window.__vip.longAim) return;
                           createAimOverlay();
+
                           var x = e.clientX, y = e.clientY;
                           var a = window.__vipAim;
 
+                          // Auto-show at center the first time
                           if (!a.visible) {
-                              a.ghostX = x; a.ghostY = y; a.ghostR = 16;
-                              a.tipX = x; a.tipY = y - 140;
+                              a.ghostX = window.innerWidth / 2;
+                              a.ghostY = window.innerHeight / 2;
+                              a.ghostR = 16;
+                              a.tipX = a.ghostX;
+                              a.tipY = a.ghostY - 140;
                               a.hasBounce = false;
                               a.visible = true;
-                              a.dragging = 'tip';
                               drawGhost();
-                              e.preventDefault(); e.stopPropagation();
+                              // do NOT steal this first touch – let the game receive it
                               return;
                           }
+
+                          if (!isNearAimControl(x, y)) return; // important: let the game receive the event
 
                           // Size slider hit-test
                           var midX = (a.ghostX + a.tipX) / 2;
                           var midY = (a.ghostY + a.tipY) / 2;
                           var sx = midX + 30, sy = midY;
-                          if (dist(x, y, sx, sy) < 30) {
+                          if (dist(x, y, sx, sy) < 32) {
                               a.sizeDragging = true;
                               a.dragging = null;
                               e.preventDefault(); e.stopPropagation();
                               return;
                           }
 
-                          if (dist(x, y, a.tipX, a.tipY) < 26) {
+                          if (dist(x, y, a.tipX, a.tipY) < 28) {
                               a.dragging = 'tip';
                               e.preventDefault(); e.stopPropagation();
-                          } else if (dist(x, y, a.ghostX, a.ghostY) < a.ghostR + 14) {
+                          } else if (dist(x, y, a.ghostX, a.ghostY) < a.ghostR + 16) {
                               a.dragging = 'ghost';
                               e.preventDefault(); e.stopPropagation();
-                          } else if (a.hasBounce && dist(x, y, a.bounceX, a.bounceY) < 22) {
+                          } else if (a.hasBounce && dist(x, y, a.bounceX, a.bounceY) < 24) {
                               a.dragging = 'bounce';
                               e.preventDefault(); e.stopPropagation();
-                          } else {
-                              a.dragging = null;
                           }
                       }, {passive: false, capture: true});
 
                       document.addEventListener('pointermove', function(e) {
-                          if (!window.__vip.longAim) return;
+                          if (!window.__vip.longAim || !window.__vipAim.visible) return;
                           var x = e.clientX, y = e.clientY;
                           var a = window.__vipAim;
 
@@ -407,6 +427,7 @@ jobs:
                       }, {passive: false, capture: true});
 
                       document.addEventListener('pointerup', function() {
+                          if (!window.__vip.longAim) return;
                           window.__vipAim.dragging = null;
                           window.__vipAim.sizeDragging = false;
                           drawGhost();
@@ -428,6 +449,7 @@ jobs:
                                       a.bounceY = a.tipY + dy * 0.6;
                                   }
                                   drawGhost();
+                                  e.preventDefault(); e.stopPropagation();
                               }
                           }
                           lastTap = now;
@@ -456,9 +478,9 @@ jobs:
                   webView.backgroundColor = .black
                   view.addSubview(webView)
 
-                  // ===== TOP BAR (inside status / notification zone) =====
+                  // ===== TOP BAR – lives naturally inside the notification / safe-area zone =====
                   topBar = UIView()
-                  topBar.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+                  topBar.backgroundColor = UIColor.black.withAlphaComponent(0.45)
                   topBar.isHidden = true
                   view.addSubview(topBar)
 
@@ -474,14 +496,15 @@ jobs:
                   super.viewDidLayoutSubviews()
                   webView.frame = view.bounds
 
-                  // Top bar lives inside the safe-area top (status / Dynamic Island zone)
+                  // Top bar = exact height of the status / Dynamic Island safe area
                   let topInset = max(view.safeAreaInsets.top, 20)
-                  let barH: CGFloat = 32
-                  topBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: topInset + barH)
+                  topBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: topInset)
 
-                  let btnY = topInset + 3
-                  homeButton.frame = CGRect(x: 12, y: btnY, width: 78, height: 26)
-                  vipButton.frame  = CGRect(x: view.bounds.width - 90, y: btnY, width: 78, height: 26)
+                  // Buttons centered vertically inside the safe-area
+                  let btnH: CGFloat = 26
+                  let btnY = (topInset - btnH) / 2
+                  homeButton.frame = CGRect(x: 12, y: btnY, width: 78, height: btnH)
+                  vipButton.frame  = CGRect(x: view.bounds.width - 90, y: btnY, width: 78, height: btnH)
               }
 
               func makeBarButton(title: String, inverted: Bool, action: Selector) -> UIButton {
@@ -539,9 +562,11 @@ jobs:
                               });
                           }
 
-                          // ===== REAL PIXELATION =====
+                          // ===== REAL PIXELATION (no body zoom) =====
                           var scale = \(resScale);
                           document.querySelectorAll('canvas').forEach(function(c) {
+                              if (c.id === 'vip-aim-overlay') return; // never touch the aim canvas
+
                               if (!c.dataset.origW) {
                                   c.dataset.origW = c.width;
                                   c.dataset.origH = c.height;
@@ -576,26 +601,10 @@ jobs:
                               }
                           });
 
-                          // Non-canvas elements – true pixelated look (not simple zoom)
-                          if (scale < 0.99) {
-                              var bodyScale = Math.max(0.25, scale);
-                              document.body.style.transformOrigin = 'center center';
-                              document.body.style.transform = 'scale(' + bodyScale + ')';
-                              document.body.style.width  = (100 / bodyScale) + '%';
-                              document.body.style.height = (100 / bodyScale) + '%';
-                              document.body.style.imageRendering = 'pixelated';
-                              document.documentElement.style.imageRendering = 'pixelated';
-                          } else {
-                              document.body.style.transform = '';
-                              document.body.style.width = '';
-                              document.body.style.height = '';
-                              document.body.style.imageRendering = '';
-                              document.documentElement.style.imageRendering = '';
-                          }
-
-                          // Upscale
+                          // Upscale (only on game elements, never the aim)
                           var us = \(upscale);
                           document.querySelectorAll('canvas, img, video, #game-container, .game').forEach(function(el) {
+                              if (el.id === 'vip-aim-overlay') return;
                               el.style.transformOrigin = 'center center';
                               if (Math.abs(us - 1.0) > 0.01) {
                                   el.style.transform = 'scale(' + us + ')';
@@ -608,6 +617,16 @@ jobs:
                           // Long Aim
                           if (\(longAim)) {
                               if (typeof createAimOverlay === 'function') createAimOverlay();
+                              // force visible + draw at center if needed
+                              if (window.__vipAim && !window.__vipAim.visible) {
+                                  window.__vipAim.ghostX = window.innerWidth / 2;
+                                  window.__vipAim.ghostY = window.innerHeight / 2;
+                                  window.__vipAim.ghostR = 16;
+                                  window.__vipAim.tipX = window.__vipAim.ghostX;
+                                  window.__vipAim.tipY = window.__vipAim.ghostY - 140;
+                                  window.__vipAim.visible = true;
+                                  if (typeof drawGhost === 'function') drawGhost();
+                              }
                           } else {
                               var ov = document.getElementById('vip-aim-overlay');
                               if (ov) ov.remove();
@@ -644,6 +663,7 @@ jobs:
                               (function() {
                                   window.__vip.upscale = 0.9;
                                   document.querySelectorAll('canvas, img, video, #game-container, .game').forEach(function(el) {
+                                      if (el.id === 'vip-aim-overlay') return;
                                       el.style.transformOrigin = 'center center';
                                       el.style.transform = 'scale(0.9)';
                                   });
@@ -675,6 +695,7 @@ jobs:
                           (function() {
                               window.__vip.upscale = 0.9;
                               document.querySelectorAll('canvas, img, video, #game-container, .game').forEach(function(el) {
+                                  if (el.id === 'vip-aim-overlay') return;
                                   el.style.transformOrigin = 'center center';
                                   el.style.transform = 'scale(0.9)';
                               });
@@ -864,3 +885,4 @@ jobs:
         with:
           name: OfflineApp-IPA
           path: OfflineApp.ipa
+          
