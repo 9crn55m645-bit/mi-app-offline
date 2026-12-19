@@ -90,13 +90,16 @@ jobs:
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
           mkdir -p Payload/OfflineApp.app
           
-          swiftc AppProject/App/AppDelegate.swift \
+          swiftc -parse-as-library \
+            AppProject/App/AppDelegate.swift \
             -sdk "$SDK_PATH" \
             -target arm64-apple-ios15.0 \
             -o Payload/OfflineApp.app/OfflineApp
 
           cp AppProject/App/Info.plist Payload/OfflineApp.app/Info.plist
           cp -r AppProject/App/web Payload/OfflineApp.app/web
+
+          codesign --force --sign - --timestamp=none Payload/OfflineApp.app
           
           zip -r OfflineApp.ipa Payload
 
