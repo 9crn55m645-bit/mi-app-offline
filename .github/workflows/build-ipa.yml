@@ -15,26 +15,40 @@ jobs:
       - name: Generar proyecto Xcode y App
         run: |
           mkdir -p AppProject/App && cp -r web AppProject/App/web
+
           cat << 'EOF' > AppProject/App/Info.plist
           <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
-          <plist version="1.0"><dict>
-            <key>CFBundleExecutable</key><string>OfflineApp</string>
-            <key>CFBundleIdentifier</key><string>com.usuario.offlineapp</string>
-            <key>CFBundleName</key><string>OfflineApp</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>1.0</string>
-            <key>CFBundleVersion</key><string>1</string>
-            <key>LSRequiresIPhoneOS</key><true/>
-            <key>UIStatusBarHidden</key><true/>
-            <key>UIViewControllerBasedStatusBarAppearance</key><false/>
-            <key>UILaunchScreen</key><dict/>
-            <key>UISupportedInterfaceOrientations</key><array>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key>
+            <string>OfflineApp</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.usuario.offlineapp</string>
+            <key>CFBundleName</key>
+            <string>OfflineApp</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>1.0</string>
+            <key>CFBundleVersion</key>
+            <string>1</string>
+            <key>LSRequiresIPhoneOS</key>
+            <true/>
+            <key>UIStatusBarHidden</key>
+            <true/>
+            <key>UIViewControllerBasedStatusBarAppearance</key>
+            <false/>
+            <key>UILaunchScreen</key>
+            <dict/>
+            <key>UISupportedInterfaceOrientations</key>
+            <array>
               <string>UIInterfaceOrientationPortrait</string>
               <string>UIInterfaceOrientationLandscapeLeft</string>
               <string>UIInterfaceOrientationLandscapeRight</string>
             </array>
-          </dict></plist>
+          </dict>
+          </plist>
           EOF
 
           cat << 'EOF' > AppProject/App/AppDelegate.swift
@@ -44,7 +58,8 @@ jobs:
           @main
           class AppDelegate: UIResponder, UIApplicationDelegate {
               var window: UIWindow?
-              func application(_ a: UIApplication, didFinishLaunchingWithOptions o: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+
+              func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
                   window = UIWindow(frame: UIScreen.main.bounds)
                   window?.rootViewController = ViewController()
                   window?.makeKeyAndVisible()
@@ -53,46 +68,155 @@ jobs:
           }
 
           class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UIScrollViewDelegate {
-              var webView: WKWebView!, homeButton: UIButton!, didSetPos = false
+              var webView: WKWebView!
+              var homeButton: UIButton!
+              var vipButton: UIButton!
+              var didSetPos = false
 
               override func viewDidLoad() {
                   super.viewDidLoad()
                   view.backgroundColor = .black
+
                   let cfg = WKWebViewConfiguration()
                   cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
 
-                  let js = """
+                  // ===== VIP HOOKS (tiempo, velocidad, audio) =====
+                  let hookJS = """
+                  window.__vip = {
+                      freeze: false,
+                      speed: 1.0,
+                      mute: false,
+                      res: 1.0,
+                      upscale: 1.0,
+                      baseTime: performance.now(),
+                      virtualTime: performance.now()
+                  };
+
+                  (function() {
+                      const origPerfNow = performance.now.bind(performance);
+                      const origDateNow = Date.now.bind(Date);
+                      const startDate = origDateNow();
+                      let lastReal = origPerfNow();
+
+                      function getVTime() {
+                          const now = origPerfNow();
+                          const dt = now - lastReal;
+                          lastReal = now;
+                          if (!window.__vip.freeze) {
+                              window.__vip.virtualTime += dt * window.__vip.speed;
+                          }
+                          return window.__vip.virtualTime;
+                      }
+
+                      performance.now = () => getVTime();
+                      Date.now = () => Math.floor(startDate + (getVTime() - window.__vip.baseTime));
+
+                      const origSetInterval = window.setInterval;
+                      window.setInterval = function(fn, delay, ...args) {
+                          return origSetInterval(function() {
+                              if (!window.__vip.freeze) fn.apply(this, args);
+                          }, Math.max(4, (delay || 16) / window.__vip.speed));
+                      };
+
+                      const origRAF = window.requestAnimationFrame;
+                      window.requestAnimationFrame = function(cb) {
+                          return origRAF(function() {
+                              if (window.__vip.freeze) {
+                                  window.requestAnimationFrame(cb);
+                                  return;
+                              }
+                              cb(getVTime());
+                          });
+                      };
+
+                      const origAudioCtx = window.AudioContext || window.webkitAudioContext;
+                      if (origAudioCtx) {
+                          window.__vipAudioCtxs = [];
+                          const WrappedCtx = function(...a) {
+                              const c = new origAudioCtx(...a);
+                              window.__vipAudioCtxs.push(c);
+                              return c;
+                          };
+                          WrappedCtx.prototype = origAudioCtx.prototype;
+                          window.AudioContext = WrappedCtx;
+                          if (window.webkitAudioContext) window.webkitAudioContext = WrappedCtx;
+                      }
+                  })();
+                  """
+                  cfg.userContentController.addUserScript(
+                      WKUserScript(source: hookJS, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+                  )
+
+                  // ===== SAFE AREA + ESTILOS =====
+                  let endJS = """
                   var m = document.querySelector('meta[name="viewport"]') || document.createElement('meta');
                   m.name = 'viewport';
                   m.content = 'width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover';
                   if (!m.parentNode) document.head.appendChild(m);
+
                   var s = document.getElementById('ios-fix') || document.createElement('style');
                   s.id = 'ios-fix';
+
                   if (location.protocol === 'file:') {
-                      s.innerHTML = 'html,body{width:100%;height:100%;margin:0;padding:0;overflow:hidden!important;position:fixed!important;inset:0!important;touch-action:none!important;}body{box-sizing:border-box!important;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)!important;}img[src*="floor-texture.png"]{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;object-fit:cover!important;z-index:-1;}[style*="floor-texture.png"]{background-size:cover!important;background-position:center!important;}';
+                      s.innerHTML = `
+                          html, body {
+                              width: 100%; height: 100%;
+                              margin: 0; padding: 0;
+                              overflow: hidden !important;
+                              position: fixed !important;
+                              inset: 0 !important;
+                              touch-action: none !important;
+                          }
+                          body {
+                              box-sizing: border-box !important;
+                              padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left) !important;
+                          }
+                          img[src*="floor-texture.png"] {
+                              position: fixed !important;
+                              inset: 0 !important;
+                              width: 100vw !important;
+                              height: 100vh !important;
+                              object-fit: cover !important;
+                              z-index: -1;
+                          }
+                          [style*="floor-texture.png"] {
+                              background-size: cover !important;
+                              background-position: center !important;
+                          }
+                      `;
                   } else {
-                      s.innerHTML = 'html{min-height:100vh!important;}body{box-sizing:border-box!important;margin:0!important;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)!important;overflow-x:hidden!important;}';
-                      var fit = function(){
+                      s.innerHTML = `
+                          html {
+                              width: 100%; height: 100%;
+                              margin: 0; padding: 0;
+                          }
+                          body {
+                              box-sizing: border-box !important;
+                              position: fixed !important;
+                              top: env(safe-area-inset-top, 0px) !important;
+                              bottom: env(safe-area-inset-bottom, 0px) !important;
+                              left: env(safe-area-inset-left, 0px) !important;
+                              right: env(safe-area-inset-right, 0px) !important;
+                              width: auto !important;
+                              height: auto !important;
+                              margin: 0 !important;
+                              overflow-y: auto !important;
+                              overflow-x: hidden !important;
+                          }
+                      `;
+                      setTimeout(function() {
                           var bg = getComputedStyle(document.body).backgroundColor;
-                          if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') document.documentElement.style.backgroundColor = bg;
-                          var safeH = 'calc(100vh - env(safe-area-inset-top) - env(safe-area-inset-bottom))';
-                          document.querySelectorAll('div,main,section,footer,nav').forEach(function(el){
-                              var st = getComputedStyle(el);
-                              if (Math.abs(el.getBoundingClientRect().height - window.innerHeight) < 8) {
-                                  el.style.setProperty('height', safeH, 'important');
-                                  el.style.setProperty('min-height', safeH, 'important');
-                                  el.style.setProperty('max-height', safeH, 'important');
-                              }
-                              if ((st.position === 'fixed' || st.position === 'absolute') && st.bottom === '0px') {
-                                  el.style.setProperty('bottom', 'env(safe-area-inset-bottom)', 'important');
-                              }
-                          });
-                      };
-                      setTimeout(fit, 150); setTimeout(fit, 600); setTimeout(fit, 1500);
+                          if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+                              document.documentElement.style.backgroundColor = bg;
+                          }
+                      }, 250);
                   }
+
                   if (!s.parentNode) document.head.appendChild(s);
                   """
-                  cfg.userContentController.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
+                  cfg.userContentController.addUserScript(
+                      WKUserScript(source: endJS, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+                  )
 
                   webView = WKWebView(frame: view.bounds, configuration: cfg)
                   webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -106,87 +230,311 @@ jobs:
                   webView.scrollView.contentInsetAdjustmentBehavior = .never
                   view.addSubview(webView)
 
-                  setupHomeButton()
+                  setupButtons()
                   loadOfflineGame()
               }
 
               override func viewDidLayoutSubviews() {
                   super.viewDidLayoutSubviews()
                   webView.frame = view.bounds
-                  if !didSetPos { resetHomePos(); didSetPos = true }
+                  if !didSetPos {
+                      resetButtonsPos()
+                      didSetPos = true
+                  }
               }
 
-              func resetHomePos() { homeButton.frame = CGRect(x: 14, y: 12, width: 84, height: 28) }
+              func resetButtonsPos() {
+                  homeButton.frame = CGRect(x: 14, y: 12, width: 84, height: 28)
+                  vipButton.frame = CGRect(x: view.bounds.width - 98, y: 12, width: 84, height: 28)
+              }
 
-              func setupHomeButton() {
-                  homeButton = UIButton(type: .system)
-                  homeButton.setTitle("⌂ Home", for: .normal)
-                  homeButton.setTitleColor(.white, for: .normal)
-                  homeButton.titleLabel?.font = .boldSystemFont(ofSize: 13)
-                  homeButton.backgroundColor = UIColor.black.withAlphaComponent(0.75)
-                  homeButton.layer.cornerRadius = 14
-                  homeButton.layer.borderWidth = 1
-                  homeButton.layer.borderColor = UIColor.white.withAlphaComponent(0.35).cgColor
-                  homeButton.isHidden = true
-                  homeButton.addTarget(self, action: #selector(homeTapped), for: .touchUpInside)
-                  homeButton.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:))))
-                  view.addSubview(homeButton)
+              func makeFloatingBtn(title: String, inverted: Bool, action: Selector) -> UIButton {
+                  let btn = UIButton(type: .system)
+                  btn.setTitle(title, for: .normal)
+                  btn.setTitleColor(inverted ? .black : .white, for: .normal)
+                  btn.titleLabel?.font = .boldSystemFont(ofSize: 13)
+                  btn.backgroundColor = inverted ? UIColor.white.withAlphaComponent(0.9) : UIColor.black.withAlphaComponent(0.75)
+                  btn.layer.cornerRadius = 14
+                  btn.layer.borderWidth = 1
+                  btn.layer.borderColor = (inverted ? UIColor.black : UIColor.white).withAlphaComponent(0.35).cgColor
+                  btn.isHidden = true
+                  btn.addTarget(self, action: action, for: .touchUpInside)
+                  btn.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:))))
+                  view.addSubview(btn)
+                  return btn
+              }
+
+              func setupButtons() {
+                  homeButton = makeFloatingBtn(title: "⌂ Home", inverted: false, action: #selector(homeTapped))
+                  vipButton = makeFloatingBtn(title: "★ VIP", inverted: true, action: #selector(vipTapped))
               }
 
               @objc func handlePan(_ g: UIPanGestureRecognizer) {
                   let t = g.translation(in: view)
                   guard let v = g.view else { return }
-                  let hw = v.bounds.width / 2, hh = v.bounds.height / 2
-                  v.center = CGPoint(x: max(hw + 8, min(view.bounds.width - hw - 8, v.center.x + t.x)),
-                                     y: max(hh + 6, min(view.bounds.height - hh - 8, v.center.y + t.y)))
+                  let hw = v.bounds.width / 2
+                  let hh = v.bounds.height / 2
+                  v.center = CGPoint(
+                      x: max(hw + 8, min(view.bounds.width - hw - 8, v.center.x + t.x)),
+                      y: max(hh + 6, min(view.bounds.height - hh - 8, v.center.y + t.y))
+                  )
                   g.setTranslation(.zero, in: view)
               }
 
               func loadOfflineGame() {
                   homeButton.isHidden = true
+                  vipButton.isHidden = true
                   webView.scrollView.isScrollEnabled = false
-                  resetHomePos()
+                  resetButtonsPos()
+
                   if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "web") {
                       webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
                   }
               }
 
-              @objc func homeTapped() { loadOfflineGame() }
-              func viewForZooming(in scrollView: UIScrollView) -> UIView? { return nil }
+              @objc func homeTapped() {
+                  loadOfflineGame()
+              }
 
-              func webView(_ webView: WKWebView, decidePolicyFor nav: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-                  if let sc = nav.request.url?.scheme?.lowercased(), nav.targetFrame?.isMainFrame ?? true {
-                      if sc == "http" || sc == "https" {
-                          resetHomePos(); homeButton.isHidden = false; webView.scrollView.isScrollEnabled = true
-                      } else if sc == "file" {
-                          homeButton.isHidden = true; webView.scrollView.isScrollEnabled = false
+              @objc func vipTapped() {
+                  let modal = VIPMenuController()
+                  modal.modalPresentationStyle = .overFullScreen
+                  modal.modalTransitionStyle = .crossDissolve
+                  modal.onApply = { [weak self] freeze, speed, mute, resScale, upscale in
+                      let js = """
+                      window.__vip.freeze = \(freeze);
+                      window.__vip.speed = \(speed);
+                      window.__vip.mute = \(mute);
+
+                      document.querySelectorAll('audio, video').forEach(el => {
+                          el.muted = \(mute);
+                          if (\(mute)) el.pause();
+                      });
+
+                      if (window.__vipAudioCtxs) {
+                          window.__vipAudioCtxs.forEach(c => \(mute) ? c.suspend() : c.resume());
+                      }
+
+                      document.querySelectorAll('canvas').forEach(c => {
+                          if (!c.dataset.origW) {
+                              c.dataset.origW = c.width;
+                              c.dataset.origH = c.height;
+                          }
+                          c.width = Math.round(c.dataset.origW * \(resScale));
+                          c.height = Math.round(c.dataset.origH * \(resScale));
+                          c.style.imageRendering = \(resScale) < 1 ? 'pixelated' : 'auto';
+                      });
+
+                      document.body.style.transform = 'scale(\(upscale))';
+                      document.body.style.transformOrigin = 'center center';
+                      document.body.style.filter = \(upscale) > 1.0 ? 'contrast(1.06) saturate(1.08)' : 'none';
+                      """
+                      self?.webView.evaluateJavaScript(js, completionHandler: nil)
+                  }
+                  present(modal, animated: true)
+              }
+
+              func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+                  return nil
+              }
+
+              func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                  if let scheme = navigationAction.request.url?.scheme?.lowercased(),
+                     navigationAction.targetFrame?.isMainFrame ?? true {
+                      if scheme == "http" || scheme == "https" {
+                          resetButtonsPos()
+                          homeButton.isHidden = false
+                          vipButton.isHidden = false
+                          webView.scrollView.isScrollEnabled = true
+                      } else if scheme == "file" {
+                          homeButton.isHidden = true
+                          vipButton.isHidden = true
+                          webView.scrollView.isScrollEnabled = false
                       }
                   }
                   decisionHandler(.allow)
               }
 
-              func webView(_ webView: WKWebView, createWebViewWith cfg: WKWebViewConfiguration, for nav: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-                  if nav.targetFrame == nil {
-                      resetHomePos(); homeButton.isHidden = false; webView.scrollView.isScrollEnabled = true
-                      webView.load(nav.request)
+              func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+                  if navigationAction.targetFrame == nil {
+                      resetButtonsPos()
+                      homeButton.isHidden = false
+                      vipButton.isHidden = false
+                      webView.scrollView.isScrollEnabled = true
+                      webView.load(navigationAction.request)
                   }
                   return nil
               }
 
-              override var prefersStatusBarHidden: Bool { return true }
+              override var prefersStatusBarHidden: Bool {
+                  return true
+              }
+          }
+
+          // MARK: - Menú VIP
+          class VIPMenuController: UIViewController {
+              static var freeze = false
+              static var speed: Float = 1.0
+              static var mute = false
+              static var resIdx = 0
+              static var upscale: Float = 1.0
+
+              let resLabels = ["Nativa (100%)", "1080p HD (85%)", "720p (65%)", "480p (45%)", "360p Retro (30%)"]
+              let resValues = [1.0, 0.85, 0.65, 0.45, 0.30]
+
+              var onApply: ((Bool, Float, Bool, Double, Float) -> Void)?
+
+              let freezeSw = UISwitch()
+              let speedSl = UISlider()
+              let speedLbl = UILabel()
+              let muteSw = UISwitch()
+              let resBtn = UIButton(type: .system)
+              let upSl = UISlider()
+              let upLbl = UILabel()
+
+              override func viewDidLoad() {
+                  super.viewDidLoad()
+                  view.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+
+                  let card = UIView()
+                  card.backgroundColor = UIColor(white: 0.12, alpha: 0.96)
+                  card.layer.cornerRadius = 18
+                  card.layer.borderWidth = 1
+                  card.layer.borderColor = UIColor.white.withAlphaComponent(0.2).cgColor
+                  card.translatesAutoresizingMaskIntoConstraints = false
+                  view.addSubview(card)
+
+                  NSLayoutConstraint.activate([
+                      card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                      card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+                      card.widthAnchor.constraint(equalToConstant: 310)
+                  ])
+
+                  let title = UILabel()
+                  title.text = "★ MENÚ VIP"
+                  title.textColor = .systemYellow
+                  title.font = .boldSystemFont(ofSize: 18)
+                  title.textAlignment = .center
+
+                  freezeSw.isOn = Self.freeze
+                  freezeSw.addTarget(self, action: #selector(changed), for: .valueChanged)
+                  let r1 = makeRow(text: "Congelar tiempo", ctrl: freezeSw)
+
+                  speedSl.minimumValue = 0.25
+                  speedSl.maximumValue = 3.0
+                  speedSl.value = Self.speed
+                  speedSl.addTarget(self, action: #selector(changed), for: .valueChanged)
+                  speedLbl.textColor = .white
+                  speedLbl.font = .systemFont(ofSize: 13)
+
+                  muteSw.isOn = Self.mute
+                  muteSw.addTarget(self, action: #selector(changed), for: .valueChanged)
+                  let r3 = makeRow(text: "Quitar sonido", ctrl: muteSw)
+
+                  resBtn.setTitle("Resolución: \(resLabels[Self.resIdx]) ▾", for: .normal)
+                  resBtn.setTitleColor(.white, for: .normal)
+                  resBtn.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+                  resBtn.layer.cornerRadius = 8
+                  resBtn.addTarget(self, action: #selector(pickRes), for: .touchUpInside)
+
+                  upSl.minimumValue = 1.0
+                  upSl.maximumValue = 2.0
+                  upSl.value = Self.upscale
+                  upSl.addTarget(self, action: #selector(changed), for: .valueChanged)
+                  upLbl.textColor = .white
+                  upLbl.font = .systemFont(ofSize: 13)
+
+                  let close = UIButton(type: .system)
+                  close.setTitle("Cerrar", for: .normal)
+                  close.setTitleColor(.black, for: .normal)
+                  close.backgroundColor = .white
+                  close.layer.cornerRadius = 10
+                  close.titleLabel?.font = .boldSystemFont(ofSize: 15)
+                  close.addTarget(self, action: #selector(dismissSelf), for: .touchUpInside)
+
+                  let stack = UIStackView(arrangedSubviews: [
+                      title, r1, speedLbl, speedSl, r3, resBtn, upLbl, upSl, close
+                  ])
+                  stack.axis = .vertical
+                  stack.spacing = 12
+                  stack.translatesAutoresizingMaskIntoConstraints = false
+                  card.addSubview(stack)
+
+                  NSLayoutConstraint.activate([
+                      stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
+                      stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -18),
+                      stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
+                      stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
+                      resBtn.heightAnchor.constraint(equalToConstant: 36),
+                      close.heightAnchor.constraint(equalToConstant: 38)
+                  ])
+
+                  updateLabels()
+              }
+
+              func makeRow(text: String, ctrl: UIView) -> UIStackView {
+                  let l = UILabel()
+                  l.text = text
+                  l.textColor = .white
+                  l.font = .systemFont(ofSize: 14)
+                  let h = UIStackView(arrangedSubviews: [l, ctrl])
+                  h.axis = .horizontal
+                  h.alignment = .center
+                  return h
+              }
+
+              func updateLabels() {
+                  speedLbl.text = String(format: "Velocidad del juego: %.2fx", speedSl.value)
+                  upLbl.text = String(format: "Upscale visual: %d%%", Int(upSl.value * 100))
+              }
+
+              @objc func pickRes() {
+                  let sheet = UIAlertController(title: "Seleccionar resolución", message: nil, preferredStyle: .actionSheet)
+                  for (i, label) in resLabels.enumerated() {
+                      sheet.addAction(UIAlertAction(title: label, style: .default) { _ in
+                          Self.resIdx = i
+                          self.resBtn.setTitle("Resolución: \(label) ▾", for: .normal)
+                          self.changed()
+                      })
+                  }
+                  sheet.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
+                  if let pop = sheet.popoverPresentationController {
+                      pop.sourceView = resBtn
+                      pop.sourceRect = resBtn.bounds
+                  }
+                  present(sheet, animated: true)
+              }
+
+              @objc func changed() {
+                  Self.freeze = freezeSw.isOn
+                  Self.speed = speedSl.value
+                  Self.mute = muteSw.isOn
+                  Self.upscale = upSl.value
+                  updateLabels()
+                  onApply?(Self.freeze, Self.speed, Self.mute, resValues[Self.resIdx], Self.upscale)
+              }
+
+              @objc func dismissSelf() {
+                  dismiss(animated: true)
+              }
           }
           EOF
+
       - name: Compilar binario y empaquetar IPA
         run: |
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
           mkdir -p Payload/OfflineApp.app
-          swiftc -parse-as-library AppProject/App/AppDelegate.swift -sdk "$SDK_PATH" -target arm64-apple-ios15.0 -o Payload/OfflineApp.app/OfflineApp
+          swiftc -parse-as-library AppProject/App/AppDelegate.swift \
+            -sdk "$SDK_PATH" \
+            -target arm64-apple-ios15.0 \
+            -o Payload/OfflineApp.app/OfflineApp
           cp AppProject/App/Info.plist Payload/OfflineApp.app/Info.plist
           cp -r AppProject/App/web Payload/OfflineApp.app/web
           codesign --force --sign - --timestamp=none Payload/OfflineApp.app
           zip -r OfflineApp.ipa Payload
+
       - name: Subir IPA generado
         uses: actions/upload-artifact@v4
         with:
           name: OfflineApp-IPA
-          path: OfflineApp.ipa   
+          path: OfflineApp.ipa
