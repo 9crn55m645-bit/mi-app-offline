@@ -17,7 +17,7 @@ jobs:
           mkdir -p AppProject/App
           cp -r web AppProject/App/web
 
-          # Crear Info.plist
+          # Crear Info.plist con soporte pantalla completa real
           cat << 'EOF' > AppProject/App/Info.plist
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
@@ -37,6 +37,10 @@ jobs:
             <string>1</string>
             <key>LSRequiresIPhoneOS</key>
             <true/>
+            <key>UIStatusBarHidden</key>
+            <true/>
+            <key>UIViewControllerBasedStatusBarAppearance</key>
+            <false/>
             <key>UILaunchScreen</key>
             <dict/>
             <key>UISupportedInterfaceOrientations</key>
@@ -49,7 +53,7 @@ jobs:
           </plist>
           EOF
 
-          # Crear código Swift (WKWebView sin zoom, enlaces internos y botón flotante Home)
+          # Crear código Swift (Pantalla completa borde a borde + botón Home desplazable)
           cat << 'EOF' > AppProject/App/AppDelegate.swift
           import UIKit
           import WebKit
@@ -69,14 +73,16 @@ jobs:
           class ViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UIScrollViewDelegate {
               var webView: WKWebView!
               var homeButton: UIButton!
+              var didSetInitialPosition = false
 
               override func viewDidLoad() {
                   super.viewDidLoad()
+                  view.backgroundColor = .black
 
                   let config = WKWebViewConfiguration()
                   config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
 
-                  // Desactivar pinch-to-zoom y doble toque desde el HTML
+                  // viewport-fit=cover estira el contenido detrás del notch y barra inferior; sin zoom
                   let disableZoomJS = """
                   var meta = document.querySelector('meta[name="viewport"]');
                   if (!meta) {
@@ -84,7 +90,7 @@ jobs:
                       meta.name = 'viewport';
                       document.head.appendChild(meta);
                   }
-                  meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+                  meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
                   """
                   let userScript = WKUserScript(source: disableZoomJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
                   config.userContentController.addUserScript(userScript)
@@ -97,10 +103,23 @@ jobs:
                   webView.scrollView.bounces = false
                   webView.scrollView.minimumZoomScale = 1.0
                   webView.scrollView.maximumZoomScale = 1.0
+                  // Evita la franja negra superior e inferior del Safe Area
+                  webView.scrollView.contentInsetAdjustmentBehavior = .never
                   view.addSubview(webView)
 
                   setupHomeButton()
                   loadOfflineGame()
+              }
+
+              override func viewDidLayoutSubviews() {
+                  super.viewDidLayoutSubviews()
+                  webView.frame = view.bounds
+                  if !didSetInitialPosition {
+                      let topSafe = view.safeAreaInsets.top
+                      // Posicionado debajo del perfil del jugador
+                      homeButton.frame = CGRect(x: 16, y: topSafe + 78, width: 94, height: 36)
+                      didSetInitialPosition = true
+                  }
               }
 
               func setupHomeButton() {
@@ -108,21 +127,34 @@ jobs:
                   homeButton.setTitle("⌂ Home", for: .normal)
                   homeButton.setTitleColor(.white, for: .normal)
                   homeButton.titleLabel?.font = UIFont.boldSystemFont(ofSize: 15)
-                  homeButton.backgroundColor = UIColor.black.withAlphaComponent(0.75)
+                  homeButton.backgroundColor = UIColor.black.withAlphaComponent(0.78)
                   homeButton.layer.cornerRadius = 18
                   homeButton.layer.borderWidth = 1
-                  homeButton.layer.borderColor = UIColor.white.withAlphaComponent(0.3).cgColor
-                  homeButton.translatesAutoresizingMaskIntoConstraints = false
+                  homeButton.layer.borderColor = UIColor.white.withAlphaComponent(0.35).cgColor
                   homeButton.isHidden = true
                   homeButton.addTarget(self, action: #selector(homeTapped), for: .touchUpInside)
-                  view.addSubview(homeButton)
 
-                  NSLayoutConstraint.activate([
-                      homeButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-                      homeButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-                      homeButton.widthAnchor.constraint(equalToConstant: 92),
-                      homeButton.heightAnchor.constraint(equalToConstant: 36)
-                  ])
+                  // Gesto para poder mover/arrastrar el botón por toda la pantalla
+                  let panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+                  homeButton.addGestureRecognizer(panGesture)
+
+                  view.addSubview(homeButton)
+              }
+
+              @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
+                  let translation = gesture.translation(in: view)
+                  guard let targetView = gesture.view else { return }
+
+                  var newCenter = CGPoint(x: targetView.center.x + translation.x, y: targetView.center.y + translation.y)
+                  let halfW = targetView.bounds.width / 2
+                  let halfH = targetView.bounds.height / 2
+
+                  // Evita que el botón se salga fuera de los bordes de la pantalla
+                  newCenter.x = max(halfW + 8, min(view.bounds.width - halfW - 8, newCenter.x))
+                  newCenter.y = max(halfH + 8, min(view.bounds.height - halfH - 8, newCenter.y))
+
+                  targetView.center = newCenter
+                  gesture.setTranslation(.zero, in: view)
               }
 
               func loadOfflineGame() {
@@ -136,15 +168,14 @@ jobs:
                   loadOfflineGame()
               }
 
-              // Bloquea zoom nativo en el ScrollView
               func viewForZooming(in scrollView: UIScrollView) -> UIView? {
                   return nil
               }
 
-              // Detecta si la página cargada es externa (http/https) o local (file)
               func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
                   if let url = navigationAction.request.url,
-                     let scheme = url.scheme?.lowercased() {
+                     let scheme = url.scheme?.lowercased(),
+                     navigationAction.targetFrame?.isMainFrame ?? true {
                       if scheme == "http" || scheme == "https" {
                           homeButton.isHidden = false
                       } else if scheme == "file" {
@@ -154,7 +185,6 @@ jobs:
                   decisionHandler(.allow)
               }
 
-              // Si el botón usa target="_blank" o window.open(), lo abre en el mismo WebView y muestra Home
               func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
                   if navigationAction.targetFrame == nil {
                       homeButton.isHidden = false
