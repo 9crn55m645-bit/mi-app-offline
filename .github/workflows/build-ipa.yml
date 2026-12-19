@@ -72,6 +72,7 @@ jobs:
               var homeButton: UIButton!
               var vipButton: UIButton!
               var didSetPos = false
+              var isExternal = false
 
               override func viewDidLoad() {
                   super.viewDidLoad()
@@ -80,7 +81,7 @@ jobs:
                   let cfg = WKWebViewConfiguration()
                   cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
 
-                  // ===== VIP HOOKS =====
+                  // ===== VIP HOOKS (Freeze arreglado) =====
                   let hookJS = """
                   window.__vip = {
                       freeze: false,
@@ -91,7 +92,8 @@ jobs:
                       longAim: false,
                       baseTime: performance.now(),
                       virtualTime: performance.now(),
-                      lastReal: performance.now()
+                      lastReal: performance.now(),
+                      frozenTime: 0
                   };
 
                   (function() {
@@ -101,7 +103,14 @@ jobs:
 
                       function getVTime() {
                           const now = origPerfNow();
-                          if (!window.__vip.freeze) {
+                          if (window.__vip.freeze) {
+                              // Congelado: devolvemos siempre el mismo tiempo (no avanza)
+                              if (window.__vip.frozenTime === 0) {
+                                  window.__vip.frozenTime = window.__vip.virtualTime;
+                              }
+                              return window.__vip.frozenTime;
+                          } else {
+                              window.__vip.frozenTime = 0;
                               const dt = now - window.__vip.lastReal;
                               window.__vip.virtualTime += dt * window.__vip.speed;
                           }
@@ -129,13 +138,11 @@ jobs:
                           }, Math.max(4, (delay || 0) / Math.max(0.01, window.__vip.speed)));
                       };
 
+                      // RAF: siempre llama al callback (evita pantalla negra)
+                      // Solo congela el tiempo que se le pasa
                       const origRAF = window.requestAnimationFrame;
                       window.requestAnimationFrame = function(cb) {
                           return origRAF(function(ts) {
-                              if (window.__vip.freeze) {
-                                  window.requestAnimationFrame(cb);
-                                  return;
-                              }
                               cb(getVTime());
                           });
                       };
@@ -158,7 +165,7 @@ jobs:
                       WKUserScript(source: hookJS, injectionTime: .atDocumentStart, forMainFrameOnly: false)
                   )
 
-                  // ===== SAFE AREA + LONG AIM =====
+                  // ===== ESTILOS + LONG AIM (Ghost Ball) =====
                   let endJS = """
                   (function() {
                       var m = document.querySelector('meta[name="viewport"]') || document.createElement('meta');
@@ -175,180 +182,182 @@ jobs:
                                   width: 100% !important; height: 100% !important;
                                   margin: 0 !important; padding: 0 !important;
                                   overflow: hidden !important; position: fixed !important; inset: 0 !important;
-                                  touch-action: none !important;
-                              }
-                              body {
-                                  box-sizing: border-box !important;
-                                  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left) !important;
                               }
                           `;
                       } else {
-                          // ===== ENLACE EXTERNO - BOTTOM SAFE AREA FUERTE =====
                           s.textContent = `
                               html {
                                   width: 100% !important;
                                   height: 100% !important;
                                   margin: 0 !important;
                                   padding: 0 !important;
-                                  background-color: #000;
+                                  background: #000;
                               }
                               body {
-                                  position: relative !important;
                                   margin: 0 !important;
-                                  padding-top: env(safe-area-inset-top, 0px) !important;
-                                  padding-right: env(safe-area-inset-right, 0px) !important;
-                                  padding-left: env(safe-area-inset-left, 0px) !important;
-                                  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 28px) !important;
-                                  min-height: 100% !important;
-                                  box-sizing: border-box !important;
-                                  overflow-x: hidden !important;
+                                  padding: 0 !important;
                                   background: transparent !important;
                               }
-                              /* Forzar que nada se meta debajo de la barra de inicio */
-                              canvas, #game, .game-container, .table, [class*="table"], [class*="canvas"] {
-                                  margin-bottom: env(safe-area-inset-bottom, 0px) !important;
-                              }
                           `;
-
-                          // Copiar fondo al html
-                          setTimeout(function() {
-                              try {
-                                  var cs = getComputedStyle(document.body);
-                                  if (cs.backgroundImage && cs.backgroundImage !== 'none') {
-                                      document.documentElement.style.backgroundImage = cs.backgroundImage;
-                                      document.documentElement.style.backgroundSize = 'cover';
-                                      document.documentElement.style.backgroundPosition = 'center';
-                                  }
-                                  if (cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') {
-                                      document.documentElement.style.backgroundColor = cs.backgroundColor;
-                                  }
-                                  document.body.style.backgroundColor = 'transparent';
-                                  document.body.style.backgroundImage = 'none';
-                              } catch(e) {}
-                          }, 500);
                       }
-
                       if (!s.parentNode) document.head.appendChild(s);
 
-                      // ===== LONG AIM LINES SYSTEM =====
+                      // ===== GHOST BALL + LONG AIM SYSTEM =====
                       window.__vipAim = {
                           active: false,
                           canvas: null,
                           ctx: null,
-                          lastX: 0,
-                          lastY: 0,
-                          cueX: 0,
-                          cueY: 0
+                          ghostX: 0,
+                          ghostY: 0,
+                          ghostR: 18,
+                          tipX: 0,
+                          tipY: 0,
+                          dragging: null, // 'ghost' | 'tip' | null
+                          visible: false
                       };
 
                       function createAimOverlay() {
                           if (window.__vipAim.canvas) return;
                           var c = document.createElement('canvas');
                           c.id = 'vip-aim-overlay';
-                          c.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:99998;';
+                          c.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;z-index:99999;touch-action:none;';
                           document.body.appendChild(c);
                           window.__vipAim.canvas = c;
                           window.__vipAim.ctx = c.getContext('2d');
-                          resizeAimCanvas();
+                          resizeAim();
                       }
 
-                      function resizeAimCanvas() {
+                      function resizeAim() {
                           if (!window.__vipAim.canvas) return;
-                          window.__vipAim.canvas.width = window.innerWidth * (window.devicePixelRatio || 1);
-                          window.__vipAim.canvas.height = window.innerHeight * (window.devicePixelRatio || 1);
+                          var dpr = window.devicePixelRatio || 1;
+                          window.__vipAim.canvas.width = window.innerWidth * dpr;
+                          window.__vipAim.canvas.height = window.innerHeight * dpr;
                           window.__vipAim.canvas.style.width = window.innerWidth + 'px';
                           window.__vipAim.canvas.style.height = window.innerHeight + 'px';
-                          window.__vipAim.ctx.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
+                          window.__vipAim.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
                       }
 
-                      function drawLongAim(x, y) {
-                          if (!window.__vip.longAim || !window.__vipAim.ctx) return;
+                      function drawGhost() {
+                          if (!window.__vip.longAim || !window.__vipAim.ctx || !window.__vipAim.visible) return;
                           var ctx = window.__vipAim.ctx;
+                          var a = window.__vipAim;
                           var w = window.innerWidth;
                           var h = window.innerHeight;
 
                           ctx.clearRect(0, 0, w, h);
 
-                          // Estimamos la posición de la bola blanca (normalmente más abajo en el centro cuando se apunta)
-                          // Usamos la última posición conocida o el centro inferior de la mesa
-                          var cueX = window.__vipAim.cueX || (w * 0.5);
-                          var cueY = window.__vipAim.cueY || (h * 0.72);
-
-                          // Si el usuario está tocando cerca de la parte inferior, actualizamos la posición de la bola
-                          if (y > h * 0.55) {
-                              window.__vipAim.cueX = x;
-                              window.__vipAim.cueY = y;
-                              cueX = x;
-                              cueY = y;
-                          }
-
-                          var dx = x - cueX;
-                          var dy = y - cueY;
-                          var len = Math.sqrt(dx*dx + dy*dy) || 1;
-                          var nx = dx / len;
-                          var ny = dy / len;
-
-                          // Línea muy larga (predicción extendida)
-                          var longLen = Math.max(w, h) * 1.8;
-
+                          // Línea de aim alargada
                           ctx.beginPath();
-                          ctx.moveTo(cueX, cueY);
-                          ctx.lineTo(cueX + nx * longLen, cueY + ny * longLen);
-
-                          // Estilo de línea de predicción
-                          ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-                          ctx.lineWidth = 2.2;
-                          ctx.setLineDash([10, 8]);
+                          ctx.moveTo(a.ghostX, a.ghostY);
+                          ctx.lineTo(a.tipX, a.tipY);
+                          ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+                          ctx.lineWidth = 2.5;
+                          ctx.setLineDash([8, 6]);
                           ctx.lineCap = 'round';
                           ctx.stroke();
-
-                          // Línea sólida más corta cerca de la bola (más visible)
-                          ctx.beginPath();
-                          ctx.moveTo(cueX, cueY);
-                          ctx.lineTo(cueX + nx * 180, cueY + ny * 180);
-                          ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-                          ctx.lineWidth = 2.8;
                           ctx.setLineDash([]);
+
+                          // Punta de la línea (controlador)
+                          ctx.beginPath();
+                          ctx.arc(a.tipX, a.tipY, 11, 0, Math.PI * 2);
+                          ctx.fillStyle = 'rgba(255, 220, 50, 0.9)';
+                          ctx.fill();
+                          ctx.strokeStyle = '#fff';
+                          ctx.lineWidth = 2;
                           ctx.stroke();
+
+                          // Bola fantasma
+                          ctx.beginPath();
+                          ctx.arc(a.ghostX, a.ghostY, a.ghostR, 0, Math.PI * 2);
+                          ctx.fillStyle = 'rgba(255,255,255,0.35)';
+                          ctx.fill();
+                          ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+                          ctx.lineWidth = 2.5;
+                          ctx.stroke();
+
+                          // Centro de la bola fantasma
+                          ctx.beginPath();
+                          ctx.arc(a.ghostX, a.ghostY, 3, 0, Math.PI * 2);
+                          ctx.fillStyle = '#fff';
+                          ctx.fill();
                       }
 
-                      function clearAim() {
-                          if (window.__vipAim.ctx) {
-                              window.__vipAim.ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-                          }
+                      function getPos(e) {
+                          return { x: e.clientX, y: e.clientY };
                       }
 
-                      // Eventos de puntero
+                      function dist(x1,y1,x2,y2) {
+                          return Math.sqrt((x1-x2)*(x1-x2) + (y1-y2)*(y1-y2));
+                      }
+
                       document.addEventListener('pointerdown', function(e) {
                           if (!window.__vip.longAim) return;
                           createAimOverlay();
-                          window.__vipAim.lastX = e.clientX;
-                          window.__vipAim.lastY = e.clientY;
-                          drawLongAim(e.clientX, e.clientY);
-                      }, {passive: true});
+                          var p = getPos(e);
+
+                          if (!window.__vipAim.visible) {
+                              // Primera vez: colocamos la bola fantasma
+                              window.__vipAim.ghostX = p.x;
+                              window.__vipAim.ghostY = p.y;
+                              window.__vipAim.ghostR = 18;
+                              window.__vipAim.tipX = p.x;
+                              window.__vipAim.tipY = p.y - 160;
+                              window.__vipAim.visible = true;
+                              window.__vipAim.dragging = 'tip';
+                          } else {
+                              // ¿Tocó la punta o la bola?
+                              if (dist(p.x, p.y, window.__vipAim.tipX, window.__vipAim.tipY) < 28) {
+                                  window.__vipAim.dragging = 'tip';
+                              } else if (dist(p.x, p.y, window.__vipAim.ghostX, window.__vipAim.ghostY) < window.__vipAim.ghostR + 12) {
+                                  window.__vipAim.dragging = 'ghost';
+                              } else {
+                                  window.__vipAim.dragging = 'tip';
+                                  window.__vipAim.tipX = p.x;
+                                  window.__vipAim.tipY = p.y;
+                              }
+                          }
+                          drawGhost();
+                          e.preventDefault();
+                      }, {passive: false});
 
                       document.addEventListener('pointermove', function(e) {
-                          if (!window.__vip.longAim) return;
-                          window.__vipAim.lastX = e.clientX;
-                          window.__vipAim.lastY = e.clientY;
-                          drawLongAim(e.clientX, e.clientY);
-                      }, {passive: true});
+                          if (!window.__vip.longAim || !window.__vipAim.dragging) return;
+                          var p = getPos(e);
+
+                          if (window.__vipAim.dragging === 'tip') {
+                              window.__vipAim.tipX = p.x;
+                              window.__vipAim.tipY = p.y;
+
+                              // La bola fantasma se mueve y se achica según la distancia
+                              var dx = window.__vipAim.tipX - window.__vipAim.ghostX;
+                              var dy = window.__vipAim.tipY - window.__vipAim.ghostY;
+                              var len = Math.sqrt(dx*dx + dy*dy);
+
+                              // Achicar la bola cuando la línea es más larga (efecto de perspectiva)
+                              window.__vipAim.ghostR = Math.max(8, 18 - (len / 40));
+                          } else if (window.__vipAim.dragging === 'ghost') {
+                              window.__vipAim.ghostX = p.x;
+                              window.__vipAim.ghostY = p.y;
+                          }
+                          drawGhost();
+                          e.preventDefault();
+                      }, {passive: false});
 
                       document.addEventListener('pointerup', function() {
-                          if (!window.__vip.longAim) return;
-                          // Dejamos la línea un momento y luego la limpiamos
-                          setTimeout(clearAim, 1200);
-                      }, {passive: true});
+                          window.__vipAim.dragging = null;
+                      });
 
-                      window.addEventListener('resize', resizeAimCanvas);
+                      window.addEventListener('resize', function() {
+                          resizeAim();
+                          drawGhost();
+                      });
                   })();
                   """
                   cfg.userContentController.addUserScript(
                       WKUserScript(source: endJS, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
                   )
 
-                  webView = WKWebView(frame: view.bounds, configuration: cfg)
-                  webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                  webView = WKWebView(frame: .zero, configuration: cfg)
                   webView.navigationDelegate = self
                   webView.uiDelegate = self
                   webView.scrollView.delegate = self
@@ -365,7 +374,21 @@ jobs:
 
               override func viewDidLayoutSubviews() {
                   super.viewDidLayoutSubviews()
-                  webView.frame = view.bounds
+
+                  // ===== FIX FUERTE DEL BOTÓN ROJO DE ABAJO =====
+                  let safeBottom = view.safeAreaInsets.bottom
+                  if isExternal {
+                      // Reducimos la altura del WebView para que nada se meta debajo del home indicator
+                      webView.frame = CGRect(
+                          x: 0,
+                          y: 0,
+                          width: view.bounds.width,
+                          height: view.bounds.height - max(safeBottom, 20) - 8
+                      )
+                  } else {
+                      webView.frame = view.bounds
+                  }
+
                   if !didSetPos {
                       resetButtonsPos()
                       didSetPos = true
@@ -411,9 +434,11 @@ jobs:
               }
 
               func loadOfflineGame() {
+                  isExternal = false
                   homeButton.isHidden = true
                   vipButton.isHidden = true
                   webView.scrollView.isScrollEnabled = false
+                  view.setNeedsLayout()
                   resetButtonsPos()
 
                   if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "web") {
@@ -450,42 +475,50 @@ jobs:
                               });
                           }
 
-                          // Resolution
+                          // ===== RESOLUTION: SOLO PIXELIZA =====
                           document.querySelectorAll('canvas').forEach(function(c) {
                               if (!c.dataset.origW) {
                                   c.dataset.origW = c.width;
                                   c.dataset.origH = c.height;
                               }
-                              if (\(resScale) === 1.0) {
-                                  c.width = parseInt(c.dataset.origW);
-                                  c.height = parseInt(c.dataset.origH);
+
+                              // Siempre mantenemos el tamaño original
+                              c.width = parseInt(c.dataset.origW);
+                              c.height = parseInt(c.dataset.origH);
+
+                              if (\(resScale) < 1.0) {
+                                  // Resoluciones bajas: pixelamos fuerte
                                   c.style.imageRendering = 'pixelated';
                                   c.style.webkitImageRendering = 'pixelated';
                               } else {
-                                  c.width = Math.round(parseInt(c.dataset.origW) * \(resScale));
-                                  c.height = Math.round(parseInt(c.dataset.origH) * \(resScale));
+                                  // Native: solo pixelado suave
                                   c.style.imageRendering = 'pixelated';
                                   c.style.webkitImageRendering = 'pixelated';
                               }
                           });
 
-                          // Upscale
-                          document.documentElement.style.zoom = \(upscale);
-                          if (\(upscale) > 1.01) {
-                              document.body.style.filter = 'contrast(1.04) saturate(1.05)';
-                          } else {
-                              document.body.style.filter = 'none';
-                          }
+                          // ===== UPSCALE REAL (escala elementos, no zoom de página) =====
+                          var scale = \(upscale);
+                          document.querySelectorAll('canvas, img, video').forEach(function(el) {
+                              el.style.transformOrigin = 'center center';
+                              if (scale > 1.01) {
+                                  el.style.transform = 'scale(' + scale + ')';
+                              } else {
+                                  el.style.transform = '';
+                              }
+                          });
 
                           // Long Aim
                           if (\(longAim)) {
-                              // Aseguramos que el overlay exista
                               if (typeof createAimOverlay === 'function') createAimOverlay();
                           } else {
                               var ov = document.getElementById('vip-aim-overlay');
                               if (ov) ov.remove();
-                              window.__vipAim.canvas = null;
-                              window.__vipAim.ctx = null;
+                              if (window.__vipAim) {
+                                  window.__vipAim.canvas = null;
+                                  window.__vipAim.ctx = null;
+                                  window.__vipAim.visible = false;
+                              }
                           }
                       })();
                       """
@@ -500,14 +533,18 @@ jobs:
                   if let scheme = navigationAction.request.url?.scheme?.lowercased(),
                      navigationAction.targetFrame?.isMainFrame ?? true {
                       if scheme == "http" || scheme == "https" {
+                          isExternal = true
                           resetButtonsPos()
                           homeButton.isHidden = false
                           vipButton.isHidden = false
                           webView.scrollView.isScrollEnabled = true
+                          view.setNeedsLayout()
                       } else if scheme == "file" {
+                          isExternal = false
                           homeButton.isHidden = true
                           vipButton.isHidden = true
                           webView.scrollView.isScrollEnabled = false
+                          view.setNeedsLayout()
                       }
                   }
                   decisionHandler(.allow)
@@ -515,10 +552,12 @@ jobs:
 
               func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
                   if navigationAction.targetFrame == nil {
+                      isExternal = true
                       resetButtonsPos()
                       homeButton.isHidden = false
                       vipButton.isHidden = false
                       webView.scrollView.isScrollEnabled = true
+                      view.setNeedsLayout()
                       webView.load(navigationAction.request)
                   }
                   return nil
@@ -536,7 +575,7 @@ jobs:
               static var upscale: Float = 1.0
               static var longAim = false
 
-              let resLabels = ["Native (Pixelated)", "1080p HD (85%)", "720p (65%)", "480p (45%)", "360p Retro (30%)"]
+              let resLabels = ["Native (Pixelated only)", "1080p (Pixelated)", "720p (Pixelated)", "480p (Pixelated)", "360p Retro"]
               let resValues = [1.0, 0.85, 0.65, 0.45, 0.30]
 
               var onApply: ((Bool, Float, Bool, Double, Float, Bool) -> Void)?
@@ -604,7 +643,7 @@ jobs:
 
                   longAimSw.isOn = Self.longAim
                   longAimSw.addTarget(self, action: #selector(changed), for: .valueChanged)
-                  let rLong = makeRow(text: "Long Aim Lines", ctrl: longAimSw)
+                  let rLong = makeRow(text: "Ghost Ball + Long Aim", ctrl: longAimSw)
 
                   let close = UIButton(type: .system)
                   close.setTitle("Close", for: .normal)
@@ -618,17 +657,17 @@ jobs:
                       title, r1, speedLbl, speedSl, r3, resBtn, upLbl, upSl, rLong, close
                   ])
                   stack.axis = .vertical
-                  stack.spacing = 12
+                  stack.spacing = 11
                   stack.translatesAutoresizingMaskIntoConstraints = false
                   card.addSubview(stack)
 
                   NSLayoutConstraint.activate([
-                      stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
-                      stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -18),
-                      stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
-                      stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
-                      resBtn.heightAnchor.constraint(equalToConstant: 36),
-                      close.heightAnchor.constraint(equalToConstant: 38)
+                      stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
+                      stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
+                      stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+                      stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+                      resBtn.heightAnchor.constraint(equalToConstant: 34),
+                      close.heightAnchor.constraint(equalToConstant: 36)
                   ])
 
                   updateLabels()
