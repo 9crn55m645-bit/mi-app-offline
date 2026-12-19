@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
@@ -53,7 +53,7 @@ jobs:
           </plist>
           EOF
 
-          # Crear código Swift (Pantalla completa borde a borde + botón Home desplazable)
+          # Crear código Swift (Fondo full screen + Safe Area para elementos HTML + botón Home desplazable)
           cat << 'EOF' > AppProject/App/AppDelegate.swift
           import UIKit
           import WebKit
@@ -82,8 +82,9 @@ jobs:
                   let config = WKWebViewConfiguration()
                   config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
 
-                  // viewport-fit=cover estira el contenido detrás del notch y barra inferior; sin zoom
-                  let disableZoomJS = """
+                  // 1. viewport-fit=cover para fondo full screen y bloqueo de zoom
+                  // 2. CSS env(safe-area-inset-*) para mantener los elementos HTML fuera del notch y barra inferior
+                  let layoutAndZoomJS = """
                   var meta = document.querySelector('meta[name="viewport"]');
                   if (!meta) {
                       meta = document.createElement('meta');
@@ -91,8 +92,24 @@ jobs:
                       document.head.appendChild(meta);
                   }
                   meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+
+                  var safeStyle = document.getElementById('ios-safe-area-fix');
+                  if (!safeStyle) {
+                      safeStyle = document.createElement('style');
+                      safeStyle.id = 'ios-safe-area-fix';
+                      safeStyle.innerHTML = `
+                          html, body {
+                              box-sizing: border-box !important;
+                              padding-top: env(safe-area-inset-top, 0px) !important;
+                              padding-bottom: env(safe-area-inset-bottom, 0px) !important;
+                              padding-left: env(safe-area-inset-left, 0px) !important;
+                              padding-right: env(safe-area-inset-right, 0px) !important;
+                          }
+                      `;
+                      document.head.appendChild(safeStyle);
+                  }
                   """
-                  let userScript = WKUserScript(source: disableZoomJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+                  let userScript = WKUserScript(source: layoutAndZoomJS, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
                   config.userContentController.addUserScript(userScript)
 
                   webView = WKWebView(frame: view.bounds, configuration: config)
@@ -103,7 +120,6 @@ jobs:
                   webView.scrollView.bounces = false
                   webView.scrollView.minimumZoomScale = 1.0
                   webView.scrollView.maximumZoomScale = 1.0
-                  // Evita la franja negra superior e inferior del Safe Area
                   webView.scrollView.contentInsetAdjustmentBehavior = .never
                   view.addSubview(webView)
 
@@ -116,7 +132,6 @@ jobs:
                   webView.frame = view.bounds
                   if !didSetInitialPosition {
                       let topSafe = view.safeAreaInsets.top
-                      // Posicionado debajo del perfil del jugador
                       homeButton.frame = CGRect(x: 16, y: topSafe + 78, width: 94, height: 36)
                       didSetInitialPosition = true
                   }
@@ -134,7 +149,6 @@ jobs:
                   homeButton.isHidden = true
                   homeButton.addTarget(self, action: #selector(homeTapped), for: .touchUpInside)
 
-                  // Gesto para poder mover/arrastrar el botón por toda la pantalla
                   let panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
                   homeButton.addGestureRecognizer(panGesture)
 
@@ -149,7 +163,6 @@ jobs:
                   let halfW = targetView.bounds.width / 2
                   let halfH = targetView.bounds.height / 2
 
-                  // Evita que el botón se salga fuera de los bordes de la pantalla
                   newCenter.x = max(halfW + 8, min(view.bounds.width - halfW - 8, newCenter.x))
                   newCenter.y = max(halfH + 8, min(view.bounds.height - halfH - 8, newCenter.y))
 
@@ -211,12 +224,15 @@ jobs:
           cp AppProject/App/Info.plist Payload/OfflineApp.app/Info.plist
           cp -r AppProject/App/web Payload/OfflineApp.app/web
 
-          codesign --force --sign - --timestamp=none Payload/OfflineApp.app
-          
-          zip -r OfflineApp.ipa Payload
+Usa el código con precaución.
+codesign --force --sign - --timestamp=none Payload/OfflineApp.app
+zip -r OfflineApp.ipa Payload
+- name: Subir IPA generado
+uses: actions/upload-artifact@v4
+with:
+name: OfflineApp-IPA
+path: OfflineApp.ipa
 
-      - name: Subir IPA generado
-        uses: actions/upload-artifact@v4
-        with:
-          name: OfflineApp-IPA
-          path: OfflineApp.ipa
+<FollowUp>
+Si al probar el `.ipa` ves que algún botón o barra superior/inferior sigue tocando los bordes por usar `position: fixed` o `absolute` en tu HTML, dime **cómo se llaman esas clases o IDs** y los incluyo en el bloque CSS.
+</FollowUp>
